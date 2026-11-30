@@ -17,7 +17,7 @@ import useIsMobile from '../hooks/useIsMobile.js'
 import {
   fetchGtxState, previewGtxStatement, saveGtxStatement,
   fetchGtxStatementRaw, deleteGtxStatement, updateGtxSettings,
-  downloadGtxClosedXlsx,
+  downloadGtxClosedXlsx, fetchGtxWallet,
 } from '../services/api.js'
 
 const C = {
@@ -967,6 +967,77 @@ function BookSection({ book, account, statements, onDelete, onViewRaw }) {
 }
 
 // ─── Main ──────────────────────────────────────────────────────────────────────
+// ── Live wallet (2026-11-30) ─────────────────────────────────────────
+// Closed balance of every book (latest statement "Balance": realised cash,
+// no open P/L) in its own currency and in GBP at OANDA's last complete
+// 5-minute close, plus the combined GBP total. Refreshes just after every
+// 5-minute candle closes; while any rate is missing it re-requests every 30 s.
+const fmtTimeLdn = iso => iso ? new Date(iso).toLocaleString('en-GB', { timeZone: 'Europe/London', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(',', '') : '—'
+const msToNextM5 = () => { const p = 5 * 60 * 1000; return p - (Date.now() % p) + 20 * 1000 }
+
+function LiveWallet({ refreshKey }) {
+  const [w, setW] = useState(null)
+  const [err, setErr] = useState(null)
+  useEffect(() => {
+    let alive = true, timer = null
+    const tick = async () => {
+      let next = msToNextM5()
+      try {
+        const res = await fetchGtxWallet()
+        if (!alive) return
+        setW(res); setErr(null)
+        if (!res.complete) next = 30 * 1000
+      } catch (e) {
+        if (!alive) return
+        setErr(e.message || 'Wallet unavailable'); next = 30 * 1000
+      }
+      timer = setTimeout(tick, next)
+    }
+    tick()
+    return () => { alive = false; clearTimeout(timer) }
+  }, [refreshKey])
+
+  if (!w && !err) return null
+  const books = w?.books || []
+  const cell = { background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: '14px 16px', minWidth: 0 }
+  const label = { fontSize: 10, fontWeight: 700, color: C.muted, letterSpacing: '1.2px', textTransform: 'uppercase' }
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
+        {books.map(b => {
+          const sym = BOOK_META[b.ccy]?.sym || ''
+          return (
+            <div key={b.ccy} style={cell}>
+              <div style={label}>{sym} {b.ccy} book · closed balance</div>
+              <div style={{ fontSize: 'clamp(18px, 2.2vw, 22px)', fontWeight: 700, color: C.text, marginTop: 8 }}>{fmtMoney(b.balance, { sym })}</div>
+              <div style={{ fontSize: 12, color: C.muted, marginTop: 6 }}>
+                {b.ccy === 'GBP' ? 'Base currency' : b.rate ? `@ ${fmtNum(b.rate, 5)} ${b.pair}` : <span style={{ color: C.warn }}>fetching FX… retrying</span>}
+              </div>
+              <div style={{ fontSize: 14, fontWeight: 600, color: C.text, marginTop: 4 }}>= {b.gbp === null ? '—' : fmtMoney(b.gbp, { sym: '£' })}</div>
+            </div>
+          )
+        })}
+        {w && (
+          <div style={{ ...cell, border: `1px solid ${C.accent}`, background: `${C.accent}10` }}>
+            <div style={{ ...label, color: C.accent }}>Combined equity · GBP</div>
+            <div style={{ fontSize: 'clamp(20px, 2.6vw, 26px)', fontWeight: 800, color: C.text, marginTop: 8 }}>
+              {w.total_gbp === null ? '—' : fmtMoney(w.total_gbp, { sym: '£' })}
+            </div>
+            <div style={{ fontSize: 12, color: C.muted, marginTop: 6 }}>{books.length} books · closed balances</div>
+            <div style={{ fontSize: 11, color: w.complete ? C.dim : C.warn, marginTop: 4 }}>
+              {w.complete ? `FX ${fmtTimeLdn(w.fx_at)} London` : 'waiting for every FX rate…'}
+            </div>
+          </div>
+        )}
+      </div>
+      <div style={{ fontSize: 11, color: err ? C.neg : C.dim }}>
+        {err ? `${err} — retrying every 30 s`
+          : `Balances: statement ${fmtDate(w.as_of_statement)} · FX: ${w.source}, refreshed every 5 min · USD ÷ GBP/USD, EUR × EUR/GBP`}
+      </div>
+    </div>
+  )
+}
+
 export default function GlobalGtxTab() {
   const isMobile = useIsMobile()
   const [data, setData] = useState(null)
@@ -1018,6 +1089,8 @@ export default function GlobalGtxTab() {
             <button onClick={() => setAdding(true)} style={btn(true)}>+ Add Statement</button>
           </div>
         </div>
+
+        <LiveWallet refreshKey={(data?.statements || []).length} />
 
         {error && <div style={{ padding: '12px 14px', borderRadius: 10, background: `${C.neg}14`, border: `1px solid ${C.neg}40`, color: C.neg, fontSize: 13 }}>{error}</div>}
         {loading && !data && <div style={{ color: C.muted, fontSize: 13, textAlign: 'center', padding: 40 }}>Loading…</div>}

@@ -211,3 +211,63 @@ def get_state(account: str = DEFAULT_ACCOUNT) -> dict:
     out["account"] = account
     out["statements"] = [{"id": r["id"], "date": r["stmt_date"], "notes": r.get("notes")} for r in rows]
     return out
+
+
+# ---------------------------------------------------------------------------
+# Live wallet (2026-11-30, Nish) — every book's closed balance (statement
+# "Balance": realised cash, no open P/L) from the LATEST saved statement,
+# converted to GBP at OANDA's last complete 5-minute close. Same basis as
+# converting the balances straight to GBP (Terry, 27-11): GBP = USD / GBP_USD,
+# GBP = EUR × EUR_GBP. Rates cached 60 s; a missing rate -> complete=False
+# and the UI keeps re-requesting until every rate is in.
+# ---------------------------------------------------------------------------
+
+WALLET_BOOKS = ("USD", "EUR", "GBP")
+WALLET_PAIRS = {"USD": ("GBP_USD", "divide"), "EUR": ("EUR_GBP", "multiply")}
+_fx_cache: dict = {}
+
+
+def _wallet_rate(pair: str) -> Optional[dict]:
+    import time
+    from src.services.oanda_service import get_latest_m5_close
+    hit = _fx_cache.get(pair)
+    if hit and time.monotonic() - hit[0] < 60:
+        return hit[1]
+    r = get_latest_m5_close(pair)
+    if r:
+        _fx_cache[pair] = (time.monotonic(), r)
+    return r
+
+
+def get_wallet(account: str = DEFAULT_ACCOUNT) -> dict:
+    rows = list_statements(account)
+    last = rows[-1] if rows else None
+    parsed = parse_statement_books(last["raw_text"]) if last else {}
+    books, total, complete = [], 0.0, True
+    for ccy in WALLET_BOOKS:
+        bal = float(((parsed.get(ccy) or {}).get("account") or {}).get("balance") or 0.0)
+        row = {"ccy": ccy, "balance": bal, "pair": None, "rate": None, "rate_at": None, "gbp": None}
+        if ccy == "GBP":
+            row.update(rate=1.0, gbp=bal)
+        else:
+            pair, op = WALLET_PAIRS[ccy]
+            fx = _wallet_rate(pair)
+            row["pair"] = pair.replace("_", "/")
+            if fx:
+                # each book rounded to the penny; total = sum of the shown pennies
+                row.update(rate=fx["rate"], rate_at=fx["rate_at"],
+                           gbp=round(bal / fx["rate"] if op == "divide" else bal * fx["rate"], 2))
+            else:
+                complete = False
+        if row["gbp"] is not None:
+            total += row["gbp"]
+        books.append(row)
+    rate_times = [b["rate_at"] for b in books if b["rate_at"]]
+    return {
+        "as_of_statement": last["stmt_date"] if last else None,
+        "books": books,
+        "total_gbp": round(total, 2) if complete else None,
+        "complete": complete,
+        "fx_at": max(rate_times) if rate_times else None,
+        "source": "OANDA mid, last complete 5-minute candle",
+    }

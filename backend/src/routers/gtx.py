@@ -11,6 +11,7 @@ Endpoints:
   GET    /api/gtx/settings              Engine parameters (defaults + overrides)
   PATCH  /api/gtx/settings              Update parameter overrides
   GET    /api/gtx/export/closed.xlsx    Closed Positions workbook — sheets USD / EUR / GBP
+  GET    /api/gtx/wallet                Live wallet: book balances -> GBP at OANDA last 5-min close
 """
 from typing import Optional
 
@@ -45,6 +46,17 @@ def _missing_table(e: Exception) -> bool:
 def state(account: str = svc.DEFAULT_ACCOUNT):
     try:
         return svc.get_state(account)
+    except Exception as e:
+        if _missing_table(e):
+            raise HTTPException(503, "GTX tables not created yet — run sql/2026-09-29_gtx_statements.sql")
+        raise
+
+
+@router.get("/wallet")
+def wallet(account: str = svc.DEFAULT_ACCOUNT):
+    """Closed balance of every book (latest statement) in its own currency and in GBP."""
+    try:
+        return svc.get_wallet(account)
     except Exception as e:
         if _missing_table(e):
             raise HTTPException(503, "GTX tables not created yet — run sql/2026-09-29_gtx_statements.sql")

@@ -404,6 +404,11 @@ export function updateGtxSettings(patch) {
   return _patch('/api/gtx/settings', patch)
 }
 
+// Live wallet — book balances converted to GBP at OANDA's last 5-min close (2026-11-30).
+export function fetchGtxWallet() {
+  return get('/api/gtx/wallet')
+}
+
 // Closed Positions workbook — sheets USD / EUR / GBP (2026-11-24). Returns a Blob.
 export async function downloadGtxClosedXlsx() {
   const res = await fetch(`${BASE}/api/gtx/export/closed.xlsx`)

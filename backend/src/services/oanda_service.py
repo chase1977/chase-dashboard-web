@@ -132,6 +132,36 @@ def get_latest_minute_close(instrument: str = DEFAULT_PAIR) -> Optional[dict]:
         return None
 
 
+def get_latest_m5_close(instrument: str = DEFAULT_PAIR, attempts: int = 3) -> Optional[dict]:
+    """
+    Close of the most recent COMPLETE 5-minute midpoint candle (GlobalGTX
+    live wallet, 2026-11-30). count=3 because the newest M5 candle is usually
+    still forming. Retries `attempts` times (1s, 2s back-off) before giving
+    up. Weekends / market close: the last complete candle is Friday's, which
+    is the correct "last close". Returns {"rate", "rate_at" (ISO UTC, candle
+    CLOSE time), "instrument"} or None.
+    """
+    import time
+    params  = {"granularity": "M5", "price": "M", "count": 3}
+    url     = f"{OANDA_API_URL}/instruments/{instrument}/candles"
+    headers = {"Authorization": f"Bearer {OANDA_TOKEN}"}
+    for i in range(max(1, attempts)):
+        try:
+            resp = requests.get(url, params=params, headers=headers, timeout=10.0)
+            resp.raise_for_status()
+            candles = [c for c in (resp.json().get("candles") or []) if c.get("complete")]
+            if candles:
+                c = candles[-1]
+                opened = datetime.fromisoformat(c["time"].split(".")[0] + "+00:00")
+                return {"rate": float(c["mid"]["c"]), "instrument": instrument,
+                        "rate_at": (opened + timedelta(minutes=5)).isoformat()}
+        except Exception:
+            pass
+        if i < attempts - 1:
+            time.sleep(1.0 * (i + 1))
+    return None
+
+
 def get_conversion_rate(trade_date: date, instrument: str = DEFAULT_PAIR) -> Optional[dict]:
     """
     Rate used to convert a USD daily-feed entry to GBP (Nish, 2026-09-30):

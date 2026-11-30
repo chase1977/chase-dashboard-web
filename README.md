@@ -2059,6 +2059,20 @@ via backend/.env, read-only) — add unsaved days with
 Every book, every day must stay ✓. Local data lives in
 `backend/tests/fixtures/local/` (git-ignored).
 
+**Live wallet** (2026-11-30) — strip at the top of GlobalGTX: each book's
+**closed balance** (latest statement "Balance": realised cash, no open P/L) in
+its own currency and converted to GBP, plus **Combined equity · GBP**. FX = OANDA
+mid, **last complete 5-minute candle** (`oanda_service.get_latest_m5_close`,
+3 tries; Friday's last candle at weekends): GBP = USD ÷ GBP/USD, GBP = EUR ×
+EUR/GBP. Each book rounded to the penny, total = their sum. Refreshes 20 s after
+every 5-minute close; while a rate is missing it re-requests every 30 s; reloads
+after a statement is saved. `GET /api/gtx/wallet` (`gtx_service.get_wallet`,
+rates cached 60 s). This is Terry's basis (balances × today's rate) — it
+includes FX on the capital; the INVESTGTX daily record converts each day's
+booked P/L at that day's rate (26-11: £1,163,285.93 vs £1,139,344.04, gap =
+FX on the £1,000,100 capital + day-rate vs today-rate + unbooked EUR costs).
+Test: `tests/test_gtx_wallet.py`.
+
 **Closed Positions → Excel** (2026-11-24) — **⬇ Excel** on each book's Closed
 Positions card downloads `GlobalGTX_Closed_Positions_YYYY-MM-DD.xlsx`
 (`GET /api/gtx/export/closed.xlsx`, `backend/src/services/gtx_export.py`).
