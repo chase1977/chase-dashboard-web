@@ -2071,6 +2071,9 @@ rates cached 60 s). This is Terry's basis (balances × today's rate) — it
 includes FX on the capital; the INVESTGTX daily record converts each day's
 booked P/L at that day's rate (26-11: £1,163,285.93 vs £1,139,344.04, gap =
 FX on the £1,000,100 capital + day-rate vs today-rate + unbooked EUR costs).
+Fifth card: **Invested** £1,000,100 (`WALLET_INITIAL_GBP`) · **Realised P/L** =
+combined equity − invested · **Chase share** = 60% (`CHASE_SHARE_PCT`) of a
+profit (£0 on a loss). 26-11 rates: P/L £163,185.93, Chase £97,911.56.
 Test: `tests/test_gtx_wallet.py`.
 
 **Closed Positions → Excel** (2026-11-24) — **⬇ Excel** on each book's Closed

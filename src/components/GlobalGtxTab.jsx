@@ -1029,6 +1029,22 @@ function LiveWallet({ refreshKey }) {
             </div>
           </div>
         )}
+        {w && (
+          <div style={{ ...cell, border: `1px solid ${C.pos}55`, background: `${C.pos}0d`, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {[
+              ['Invested', w.initial_gbp, C.dim, false],
+              ['Realised P/L', w.pnl_gbp, w.pnl_gbp === null ? C.text : tone(w.pnl_gbp), true],
+              [`Chase share · ${fmtNum(w.chase_share_pct, 0)}%`, w.chase_share_gbp, '#A78BFA', false],
+            ].map(([k, v, col, sign], i) => (
+              <div key={k} style={{ paddingTop: i ? 6 : 0, borderTop: i ? `1px solid ${C.border}` : 'none' }}>
+                <div style={{ fontSize: 9, fontWeight: 700, color: col, letterSpacing: '1px', textTransform: 'uppercase' }}>{k}</div>
+                <div style={{ fontSize: i === 2 ? 18 : 15, fontWeight: i === 2 ? 800 : 700, color: i === 0 ? C.text : col, marginTop: 2 }}>
+                  {v === null || v === undefined ? '—' : fmtMoney(v, { sym: '£', sign })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       <div style={{ fontSize: 11, color: err ? C.neg : C.dim }}>
         {err ? `${err} — retrying every 30 s`

@@ -223,6 +223,8 @@ def get_state(account: str = DEFAULT_ACCOUNT) -> dict:
 # ---------------------------------------------------------------------------
 
 WALLET_BOOKS = ("USD", "EUR", "GBP")
+WALLET_INITIAL_GBP = 1_000_100.00     # capital in: £100 (27-08) + £500,000 (11-09) + £500,000 (14-09)
+CHASE_SHARE_PCT = 60.0                # Chase Capital's share of profit (Terry, 27-11)
 WALLET_PAIRS = {"USD": ("GBP_USD", "divide"), "EUR": ("EUR_GBP", "multiply")}
 _fx_cache: dict = {}
 
@@ -267,6 +269,12 @@ def get_wallet(account: str = DEFAULT_ACCOUNT) -> dict:
         "as_of_statement": last["stmt_date"] if last else None,
         "books": books,
         "total_gbp": round(total, 2) if complete else None,
+        # P/L vs capital and Chase's share (nothing on a loss)
+        "initial_gbp": WALLET_INITIAL_GBP,
+        "pnl_gbp": round(round(total, 2) - WALLET_INITIAL_GBP, 2) if complete else None,
+        "chase_share_pct": CHASE_SHARE_PCT,
+        "chase_share_gbp": (round(max(0.0, round(total, 2) - WALLET_INITIAL_GBP) * CHASE_SHARE_PCT / 100, 2)
+                            if complete else None),
         "complete": complete,
         "fx_at": max(rate_times) if rate_times else None,
         "source": "OANDA mid, last complete 5-minute candle",

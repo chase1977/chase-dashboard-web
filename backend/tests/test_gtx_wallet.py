@@ -44,13 +44,14 @@ assert w["as_of_statement"] == "2026-11-26" and w["complete"]
 assert [x["ccy"] for x in w["books"]] == ["USD", "EUR", "GBP"]
 assert round(b["USD"]["gbp"], 2) == 1050637.52 and round(b["EUR"]["gbp"], 2) == 47168.29 and b["GBP"]["gbp"] == 65480.12
 assert w["total_gbp"] == 1163285.93, w["total_gbp"]   # sum of the 3 lines (Terry wrote .94: 1p slip)
+assert w["initial_gbp"] == 1000100.0 and w["pnl_gbp"] == 163185.93 and w["chase_share_gbp"] == 97911.56, (w["pnl_gbp"], w["chase_share_gbp"])
 print(f"  wallet: USD £{b['USD']['gbp']:,.2f} · EUR £{b['EUR']['gbp']:,.2f} · GBP £{b['GBP']['gbp']:,.2f} · total £{w['total_gbp']:,.2f}")
 
 # missing EUR rate -> incomplete, total withheld
 g._fx_cache.clear()
 osvc.get_latest_m5_close = lambda pair, attempts=3: None if pair == "EUR_GBP" else {"rate": RATES[pair], "rate_at": "x", "instrument": pair}
 w2 = g.get_wallet()
-assert not w2["complete"] and w2["total_gbp"] is None and w2["books"][1]["gbp"] is None and w2["books"][0]["gbp"]
+assert not w2["complete"] and w2["total_gbp"] is None and w2["pnl_gbp"] is None and w2["chase_share_gbp"] is None and w2["books"][1]["gbp"] is None and w2["books"][0]["gbp"]
 
 # M5 parse: newest candle still forming -> previous complete one; rate_at = close time
 class R:
