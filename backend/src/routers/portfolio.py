@@ -246,73 +246,97 @@ def get_fund_ledger():
 @router.get("/drilldown/{entity_id}", response_model=DrillDownPageResponse)
 def get_drilldown(entity_id: str, time_range: str = Query("SI")):
     """
-    Entity drill-down page. Returns empty data until pods/strategies are populated
-    and drilldown is wired to Supabase. entity_id format: pod_<id> | strategy_<id>
+    Entity drill-down page (pod_<id> | strategy_<id>). Rebuilt 15-12-2026:
+    KPIs are the SAME figures as that entity's Pod/Strategy Overview card
+    (previously hard-coded zeros), the equity curve is the entity's own daily
+    Chase value (previously the stale portfolio-wide Darwinex curve), and a
+    pod shows its strategies as allocation / P&L contribution / breakdown.
     """
-    # Parse type + id from entity_id (e.g. "pod_3", "darwin_sxr")
+    from src.services import performance_service as perf
+
     parts       = entity_id.split("_", 1)
     entity_type = parts[0] if parts else "unknown"
     days        = _days(time_range)
+    try:
+        num = int(parts[1]) if len(parts) > 1 else -1
+    except ValueError:
+        num = -1
 
-    kpis = KpiData(
-        initial_investment=0,
-        current_equity=0,
-        performance=0,
-        total_pnl=0,
-        pct_1d=0,
-        pct_7d=0,
-        pct_30d=0,
-    )
+    pod_pfees_map = sb_svc._build_pod_pfees_map()
+    balance_hist  = sb_svc.get_balance_history()
+    perf_eng      = perf.engine(pod_pfees_map)
+    pods          = sb_svc.get_pods_with_kpis_fast(pod_pfees_map, balance_hist)
+    strats        = sb_svc.get_strategies_with_kpis_fast(pod_pfees_map, balance_hist)
+    strat_idx     = {s["id"]: s for s in pod_pfees_map["strategies"]}
 
-    # Try to get pod/strategy name from Supabase
-    entity_name = entity_id
-    pod_code    = ""
-    pod_color   = ""
-    strategy_code = ""
+    card, ent, children = None, None, []
+    pod_code = pod_color = strategy_code = ""
+    entity_name, status = entity_id, "Active"
+    breadcrumb = [{"id": "portfolio_main", "name": "Portfolio"}]
 
     if entity_type == "pod":
-        try:
-            pid  = int(parts[1]) if len(parts) > 1 else -1
-            pods = sb_svc.list_pods()
-            pod  = next((p for p in pods if p["id"] == pid), None)
-            if pod:
-                entity_name   = pod.get("name", entity_id)
-                pod_code      = pod.get("pod_code", "")
-                pod_color     = pod.get("color", "")
-        except Exception:
-            pass
-
+        card = next((p for p in pods if p["entity_id"] == entity_id), None)
+        ent  = perf_eng["pods"].get(num)
+        children = [r for r in strats if strat_idx.get(int(r["entity_id"].split("_")[1]), {}).get("pod_id") == num]
     elif entity_type == "strategy":
-        try:
-            sid      = int(parts[1]) if len(parts) > 1 else -1
-            strats   = sb_svc.list_strategies()
-            strategy = next((s for s in strats if s["id"] == sid), None)
-            if strategy:
-                entity_name   = strategy.get("name", entity_id)
-                strategy_code = strategy.get("strategy_code", "")
-        except Exception:
-            pass
+        card = next((r for r in strats if r["entity_id"] == entity_id), None)
+        ent  = perf_eng["strategies"].get(num)
+        pid  = strat_idx.get(num, {}).get("pod_id")
+        pod  = next((p for p in pods if p["entity_id"] == f"pod_{pid}"), None)
+        if pod:
+            breadcrumb.append({"id": pod["entity_id"], "name": pod["name"]})
+        strategy_code = (card or {}).get("strategy_code", "")
 
-    equity_curve = [
-        EquityPoint(timestamp=pt["timestamp"], equity=pt["equity"])
-        for pt in sb_svc.get_equity_curve_data(days)
-    ]
+    if card:
+        entity_name = card.get("name", entity_id)
+        pod_code    = card.get("pod_code", "")
+        pod_color   = card.get("pod_color", "")
+        status      = card.get("status") or "Active"
+        kpis        = KpiData(**card["kpis"])
+    else:
+        kpis = KpiData(initial_investment=0, current_equity=0, performance=0, total_pnl=0,
+                       pct_1d=0, pct_7d=0, pct_30d=0)
+
+    equity_curve = [EquityPoint(**pt) for pt in (ent.curve(days) if ent else [])]
+
+    child_aum = sum(c["kpis"]["current_equity"] for c in children) or 1.0
+    allocation = [AllocationSlice(name=c["name"], aum=c["kpis"]["current_equity"],
+                                  pct=round(c["kpis"]["current_equity"] / child_aum * 100, 2))
+                  for c in children if c["kpis"]["current_equity"]]
+    pnl_contribution = [PnlBar(name=c["name"], pnl=c["kpis"]["total_pnl"]) for c in children]
+    breakdown = []
+    for c in children:
+        sid = int(c["entity_id"].split("_")[1])
+        pm  = perf.metrics(perf_eng["strategies"].get(sid))
+        breakdown.append(BreakdownRow(
+            entity_id=c["entity_id"], name=c["name"], entity_type="strategy",
+            allocation_pct=round(c["kpis"]["current_equity"] / child_aum * 100, 2),
+            aum=c["kpis"]["current_equity"], pnl=c["kpis"]["total_pnl"],
+            pct_1d=pm["pct_1d"], pct_7d=pm["pct_7d"], pct_30d=pm["pct_30d"],
+            drawdown=pm["drawdown"], win_rate=0.0,
+            trading_style=strat_idx.get(sid, {}).get("trading_style"),
+            status=c.get("status"), pod_code=c.get("pod_code"),
+            strategy_code=c.get("strategy_code"), pod_color=c.get("pod_color"),
+        ))
+    allocation.sort(key=lambda a: a.aum, reverse=True)
+    pnl_contribution.sort(key=lambda b: b.pnl, reverse=True)
+    breakdown.sort(key=lambda b: b.aum, reverse=True)
 
     return DrillDownPageResponse(
         entity_id        = entity_id,
         entity_name      = entity_name,
         entity_type      = entity_type,
-        breadcrumb       = [{"id": "portfolio_main", "name": "Portfolio"}],
+        breadcrumb       = breadcrumb,
         pod_code         = pod_code,
         pod_color        = pod_color,
         strategy_code    = strategy_code,
         trading_style    = "",
-        entity_status    = "Active",
+        entity_status    = status,
         kpis             = kpis,
         equity_curve     = equity_curve,
-        allocation       = [],
-        pnl_contribution = [],
-        breakdown        = [],
+        allocation       = allocation,
+        pnl_contribution = pnl_contribution,
+        breakdown        = breakdown,
     )
 
 

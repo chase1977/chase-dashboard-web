@@ -400,15 +400,16 @@ export function computeCapitalMetrics(kpis = {}) {
   // Invested. Deliberately uses bankedGross, NOT the displayed `banked`
   // (banked_profit_true) — for a closed strategy those differ on purpose
   // (see above), and only the gross figure reconciles correctly against
-  // the frozen invested baseline. Deliberately NOT kpis.total_pnl either
-  // (that field is the broker's raw live snapshot PnL for an open/live
-  // strategy — it excludes profit already withdrawn, and would show a
-  // strategy as "down" right after a profitable withdrawal). Also
-  // deliberately NOT "equity − allocated": that shortcut only matches this
-  // formula when nothing has been returned as pure capital — once a
-  // capital-return withdrawal exists (e.g. Darwinex), the two diverge and
-  // this equity+bankedGross-invested form is the correct one.
-  const pnl       = equity + bankedGross - invested
+  // the frozen invested baseline. (Before 15-12-2026 kpis.total_pnl was the
+  // raw equity − invested figure, which excluded profit already withdrawn —
+  // fixed in the backend, so it is now used directly below.)
+  // 15-12-2026 reconciliation: the backend's kpis.total_pnl is now the ONE
+  // authoritative figure at every level (strategy = equity + total withdrawn
+  // − invested; pod/portfolio = Σ strategies) — same value the Breakdown
+  // table, P&L chart, drill-down, CSV export and KPI snapshots use, so the
+  // cards can never disagree with them again. Formula kept only as a
+  // fallback for any response path that doesn't carry total_pnl.
+  const pnl       = typeof kpis.total_pnl === 'number' ? kpis.total_pnl : equity + bankedGross - invested
   const roi       = invested !== 0 ? pnl / invested : 0
   // investedActive — DISPLAY-ONLY, added 2026-09 (Nish request) for the
   // Portfolio hero strip's "Capital Invested" box: initial_investment

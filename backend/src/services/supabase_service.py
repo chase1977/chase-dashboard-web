@@ -474,182 +474,9 @@ def _annualised(period_return: float, start_date: str, end_date: str) -> Optiona
 
 
 def compute_fund_metrics() -> dict:
-    """
-    Build full fund ledger summary from Supabase live data.
+    """Fund Ledger summary — see compute_fund_metrics_fast (rebuilt 15-12-2026)."""
+    return compute_fund_metrics_fast(get_capital_events(), get_balance_history())
 
-    Sources:
-      - balance_history          → daily equity curve (Investor Equity)
-      - capital_events           → period boundaries + bank balance
-      - user_pfees_estimation    → current AUM + PnL (latest snapshot)
-
-    Returns FundLedgerSummary-compatible dict.
-    """
-    events      = get_capital_events()
-    history     = get_balance_history()
-    current_aum = get_live_aum()
-    total_pnl   = get_live_pnl()
-
-    # Portfolio equity per date — prefer pfees historical Invested (same source as
-    # get_live_aum so end_aum always matches the AUM card).  Fall back chain:
-    # pfees → user_accounts_equity → summed balance_history.
-    equity_by_date: dict[str, float] = _pfees_equity_by_date()
-    if not equity_by_date:
-        equity_by_date = _portfolio_equity_by_date()
-    if not equity_by_date:
-        equity_by_date = _sum_equity_by_date(history)
-    sorted_hist_dates = sorted(equity_by_date.keys())
-
-    # Filter only external events (deposit/withdrawal) for sub-period boundaries
-    external = [e for e in events if e["event_type"] in ("deposit", "withdrawal")]
-
-    # Bank balance: Σ(deposits) − Σ(withdrawals)
-    total_deposited = round(sum(e["amount"]       for e in external if e["amount"] > 0), 2)
-    total_withdrawn = round(sum(abs(e["amount"])   for e in external if e["amount"] < 0), 2)
-    bank_balance    = round(total_deposited - total_withdrawn, 2)
-
-    # ── Sub-period construction — use Darwinex cash flows, not bank deposits ──
-    # capital_events are bank→wallet events.  The Darwinex balance_history only
-    # moves when money is actually deployed via internal_transfers (Wallet→account).
-    # Using internal_transfers as boundaries gives the correct TWR.
-    darwinex_flows   = _get_darwinex_cashflows()
-    cashflow_by_date = {f["date"]: f["amount"] for f in darwinex_flows}
-
-    periods      = []
-    sorted_dates = [f["date"] for f in darwinex_flows]
-
-    if not sorted_dates:
-        # No transfers recorded yet — fall back to capital_events for basic TWR
-        sorted_dates = sorted(set(e["date"] for e in external))
-        cashflow_by_date = {d: round(sum(e["amount"] for e in external if e["date"] == d), 2)
-                            for d in sorted_dates}
-
-    last_eq  = sorted_hist_dates[-1] if sorted_hist_dates else None
-    first_eq = sorted_hist_dates[0]  if sorted_hist_dates else None
-
-    # ── Classify boundaries ─────────────────────────────────────────────────
-    # pre_equity : boundary date has NO equity data before it
-    #              → lump into a single inception period with cumulative cash
-    # mid_equity : equity data exists before this boundary
-    #              → proper TWR sub-period boundary
-    # future     : boundary after last equity date → skip entirely
-    pre_cash  = 0.0   # cumulative deployed before first equity data
-    pre_start = None  # earliest pre-equity boundary date
-    mid_dates: list[str] = []
-
-    for d in sorted_dates:
-        if last_eq and d > last_eq:
-            continue  # future — skip
-        cf       = cashflow_by_date.get(d, 0.0)
-        before_d = [x for x in sorted_hist_dates if x < d]
-        if before_d:
-            mid_dates.append(d)
-        else:
-            pre_cash += cf
-            if pre_start is None:
-                pre_start = d
-
-    # ── Build periods ────────────────────────────────────────────────────────
-    # Period 0 — inception to first mid-boundary (or to last equity date):
-    #   start_aum = all pre-equity cash deployed; end_aum = equity just before
-    #   the first mid-boundary (or the last available equity date if none).
-    if pre_cash > 0 and last_eq:
-        if mid_dates:
-            avail_before = [d for d in sorted_hist_dates if d < mid_dates[0]]
-            p0_end       = max(avail_before) if avail_before else None
-        else:
-            p0_end = last_eq
-
-        if p0_end and p0_end in equity_by_date:
-            _s  = pre_start or (sorted_dates[0] if sorted_dates else str(date.today()))
-            _ea = equity_by_date[p0_end]
-
-            # ── start_aum for the base period ─────────────────────────────
-            # When no mid-equity boundaries exist, all cash flows predate the
-            # equity series.  Using total bank deposits as start_aum produces
-            # a wrong negative return (wallet cash sits outside Darwinex).
-            # Instead derive original deployed capital from pfees:
-            #   original_deployed = current_pfees_equity − pfees_total_pnl
-            # This guarantees TWR = total_pnl / original_deployed, consistent
-            # with the PnL card.  Fall back to pre_cash if pfees data absent.
-            if not mid_dates:
-                _implied = round(_ea - total_pnl, 2)
-                _start   = _implied if _implied > 0 else pre_cash
-            else:
-                # Mid boundaries exist — use first equity date as the base
-                # period starting value (closest proxy to initial deployment).
-                _start = equity_by_date[sorted_hist_dates[0]] if sorted_hist_dates else pre_cash
-
-            _pnl = round(_ea - _start, 2)
-            _pr  = round(_pnl / _start, 6) if _start else 0.0
-            periods.append({
-                "period_num":         1,
-                "start_date":         _s,
-                "end_date":           p0_end,
-                "start_aum":          _start,
-                "cash_flow_at_start": pre_cash,
-                "end_aum":            _ea,
-                "pnl":                _pnl,
-                "period_return":      _pr,
-                "annualised_return":  _annualised(_pr, _s, p0_end),
-            })
-
-    # Mid-equity sub-periods — proper TWR chain
-    for j, bd in enumerate(mid_dates):
-        if j + 1 < len(mid_dates):
-            avail_before = [d for d in sorted_hist_dates if d < mid_dates[j + 1]]
-            p_end        = max(avail_before) if avail_before else None
-        else:
-            p_end = last_eq
-
-        cf            = cashflow_by_date.get(bd, 0.0)
-        before_bd     = [d for d in sorted_hist_dates if d < bd]
-        equity_before = equity_by_date[max(before_bd)] if before_bd else 0.0
-        start_aum     = round(equity_before + cf, 2)
-        end_aum       = equity_by_date.get(p_end, start_aum) if p_end else start_aum
-        pnl           = round(end_aum - start_aum, 2)
-        pr            = round(pnl / start_aum, 6) if start_aum else 0.0
-        pnum          = len(periods) + 1
-        periods.append({
-            "period_num":         pnum,
-            "start_date":         bd,
-            "end_date":           p_end or bd,
-            "start_aum":          start_aum,
-            "cash_flow_at_start": cf,
-            "end_aum":            end_aum,
-            "pnl":                pnl,
-            "period_return":      pr,
-            "annualised_return":  _annualised(pr, bd, p_end or bd),
-        })
-
-    twr = round(
-        reduce(lambda acc, p: acc * (1.0 + p["period_return"]), periods, 1.0) - 1.0,
-        6
-    ) if periods else 0.0
-
-    initial_aum = periods[0]["start_aum"] if periods else 0.0
-    # inception_date = first bank deposit (shows in ledger header), not first Darwinex trade
-    cap_dates      = sorted(set(e["date"] for e in external))
-    inception_date = cap_dates[0] if cap_dates else (sorted_dates[0] if sorted_dates else str(date.today()))
-
-    return {
-        "twr":              twr,
-        "total_pnl":        total_pnl,
-        "initial_aum":      initial_aum,
-        "current_aum":      current_aum,
-        "bank_balance":     bank_balance,
-        "total_deposited":  total_deposited,
-        "total_withdrawn":  total_withdrawn,
-        "periods":          periods,
-        "events":           events,
-        "num_periods":      len(periods),
-        "inception_date":   inception_date,
-        "last_updated":     str(date.today()),
-    }
-
-
-# ---------------------------------------------------------------------------
-# Portfolio home page — KPIs
-# ---------------------------------------------------------------------------
 
 def get_portfolio_kpis() -> dict:
     """
@@ -695,45 +522,9 @@ def get_portfolio_kpis() -> dict:
 # ---------------------------------------------------------------------------
 
 def get_equity_curve_data(days: Optional[int] = None) -> list[dict]:
-    """
-    Returns equity curve from balance_history filtered to the last N days.
-    days=None → all history (SI).
-    Returns list of { timestamp: str, equity: float }.
-    """
-    history = get_balance_history()
-    if not history:
-        return []
+    """Portfolio equity curve — same engine as get_equity_curve_data_fast (15-12-2026)."""
+    return get_equity_curve_data_fast([], days)
 
-    if days is not None:
-        cutoff = (datetime.today() - timedelta(days=days)).strftime("%Y-%m-%d")
-        history = [r for r in history if r["date"] >= cutoff]
-
-    return [
-        {"timestamp": r["date"], "equity": r["investor_equity"]}
-        for r in history
-    ]
-
-
-# ---------------------------------------------------------------------------
-# Pod-level aggregates (from pfees + strategies + pods tables)
-# ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# Broker daily-equity aggregation — feeds pod/strategy breakdown alongside pfees
-#
-# AXIA (axia_clients / axia_daily_equity) and IG (ig_clients / ig_daily_equity)
-# are manually-entered broker NLV snapshots, GBP only — separate data sources
-# from Darwinex pfees, and kept in PHYSICALLY SEPARATE tables per platform
-# (confirmed with Nish 2026-08-27 — each platform exports as its own clean
-# spreadsheet, not a mixed one). A strategy links to one AXIA client via
-# strategies.axia_client_id, or one IG client via strategies.ig_client_id.
-# Baseline (start of PnL/return calc) = that client's FIRST equity entry —
-# NOT the manual "Initial Investment" field (confirmed with Nish 2026-08-18).
-#
-# _clients_by_id / _equity_series / _axia_strategy_agg below are parameterized
-# by table name so AXIA and IG share the exact same logic without duplicating
-# it — _ig_strategy_agg is a thin wrapper pointing at the IG tables/column.
-# ---------------------------------------------------------------------------
 
 def _axia_clients_by_id(table: str = "axia_clients") -> dict[str, dict]:
     """id -> {client, account, label} map for the given clients table, cached 60s."""
@@ -1835,222 +1626,47 @@ def get_hierarchy_rows(entity_type: str) -> list[dict]:
       - strategies + pfees → strategy rows
       - trader             → empty list (populate when data available)
     """
-    pct_1d  = get_period_return(1)
-    pct_7d  = get_period_return(7)
-    pct_30d = get_period_return(30)
-
-    if entity_type == "pod":
-        data        = _build_pod_pfees_map()
-        pod_agg     = data["pod_agg"]
-        pods_list   = data["pods_list"]
-        UNALLOCATED = data["UNALLOCATED"]
-        pods_idx    = {p["id"]: p for p in pods_list}
-
-        total_aum        = sum(v["invested"] for v in pod_agg.values()) or 1.0
-        net_deployed     = _get_net_deployed_per_account()
-        hier_axia_agg    = data.get("_axia_agg") or {}
-        hier_darwinex_agg = data.get("_darwinex_agg") or {}
-        ct_by_strategy   = _capital_transfers_by_strategy()
-        rows             = []
-
-        for pid, agg in pod_agg.items():
-            if pid == UNALLOCATED:
-                pod = {"name": "Unallocated", "pod_code": "", "color": "#6b7280", "id": -1}
-            else:
-                pod = pods_idx.get(pid, {"name": f"Pod {pid}", "pod_code": "", "color": "#6366f1", "id": pid})
-
-            initial = sum(
-                _strategy_capital_invested(s, net_deployed, hier_axia_agg, ct_by_strategy, hier_darwinex_agg)
-                for s in data["strategies"]
-                if s.get("pod_id") == pid
-            ) if pid != UNALLOCATED else agg["invested"]
-
-            rows.append({
-                "entity_id":      f"pod_{pid}",
-                "name":           pod.get("name", ""),
-                "entity_type":    "pod",
-                "allocation_pct": round(agg["invested"] / total_aum * 100, 2),
-                "aum":            agg["invested"],
-                "pnl":            agg["pnl"],
-                "pct_1d":         pct_1d,
-                "pct_7d":         pct_7d,
-                "pct_30d":        pct_30d,
-                "drawdown":       0.0,
-                "win_rate":       0.0,
-                "trading_style":  None,
-                "status":         "Active",
-                "pod_code":       pod.get("pod_code", ""),
-                "strategy_code":  None,
-                "pod_color":      pod.get("color", "#6366f1"),
-            })
-
-        rows.sort(key=lambda x: x["aum"], reverse=True)
-        return rows
-
-    elif entity_type == "strategy":
-        snapshot   = get_pfees_latest_snapshot()
-        strategies = list_strategies()
-        pods_list  = list_pods()
-        pods_idx   = {p["id"]: p for p in pods_list}
-
-        # Aggregate pfees by Darwin display name (prefix only: CFZ.5.18 → CFZ)
-        darwin_agg: dict = {}
-        for row in snapshot:
-            darwin   = _darwin_display(row.get("Darwin") or "")
-            invested = float(row.get("Invested") or 0)
-            pnl      = float(row.get("Current PnL") or 0)
-            if darwin not in darwin_agg:
-                darwin_agg[darwin] = {"invested": 0.0, "pnl": 0.0}
-            darwin_agg[darwin]["invested"] = round(darwin_agg[darwin]["invested"] + invested, 2)
-            darwin_agg[darwin]["pnl"]      = round(darwin_agg[darwin]["pnl"] + pnl, 2)
-
-        # ALSO aggregate pfees by AccountId — primary lookup when account_id set on strategy
-        acct_agg: dict[int, dict] = {}
-        for row in snapshot:
-            acct     = int(row.get("AccountId") or 0)
-            invested = float(row.get("Invested") or 0)
-            pnl      = float(row.get("Current PnL") or 0)
-            if acct not in acct_agg:
-                acct_agg[acct] = {"invested": 0.0, "pnl": 0.0}
-            acct_agg[acct]["invested"] = round(acct_agg[acct]["invested"] + invested, 2)
-            acct_agg[acct]["pnl"]      = round(acct_agg[acct]["pnl"] + pnl, 2)
-
-        strat_axia_agg     = {**_axia_strategy_agg(strategies), **_ig_strategy_agg(strategies), **_data_feed_agg(strategies)}
-        strat_fund_agg     = _fund_statement_strategy_agg(strategies)
-        # Merged with closed manual/off-platform exits — see
-        # _closed_manual_strategy_agg's docstring for why this merges here.
-        strat_darwinex_agg = {
-            **_darwinex_closed_strategy_agg(strategies),
-            **_closed_manual_strategy_agg(strategies, _banked_profit_by_strategy(strategies)),
-        }
-        total_aum          = (
-            sum(v["invested"] for v in darwin_agg.values())
-            + sum(v["invested"] for v in strat_axia_agg.values())
-            + sum(v["invested"] for v in strat_fund_agg.values())
-        ) or 1.0
-        rows                = []
-        strat_net_deployed  = _get_net_deployed_per_account()
-        strat_ct_by_strategy = _capital_transfers_by_strategy()
-
-        # Broker → AccountId reverse mapping (for strategies with brokerage_account set)
-        acct_to_broker_s = _match_pfees_accounts_to_brokerage()   # { acct_int: "Chase1" }
-        broker_to_acct_s = {v: k for k, v in acct_to_broker_s.items()}  # { "Chase1": acct_int }
-
-        # Per-account equity series from user_accounts_equity — used for per-strategy
-        # period returns (1D/7D/30D) and max drawdown
-        acct_eq_series = _per_account_equity_series()   # { account_id: [{ date, equity }] }
-
-        def _strat_account_id(s: dict) -> Optional[int]:
-            """Resolve AccountId for a strategy: direct > broker match > None."""
-            aid = s.get("account_id")
-            if aid is not None:
-                return int(aid)
-            broker = s.get("brokerage_account")
-            if broker:
-                return broker_to_acct_s.get(broker)   # may be None
-            return None
-
-        if strategies:
-            for s in strategies:
-                code    = (s.get("strategy_code") or "").upper()
-                acct_id = s.get("account_id")
-                broker  = s.get("brokerage_account")
-
-                # Lookup priority:
-                # 1. axia_client_id/ig_client_id — AXIA/IG broker-statement equity (its own tier, not pfees)
-                # 2. fund_monthly_statements — NAV-administrator-reported funds (12-FLAGS)
-                # 3. closed Darwinex strategy — realized P&L from internal_transfers
-                # 4. account_id column directly (if set + matches pfees AccountId)
-                # 5. brokerage_account → AccountId via invest-vs-deploy matching
-                # 6. strategy_code → Darwin display name fallback
-                axia_contrib     = strat_axia_agg.get(s["id"]) if (s.get("axia_client_id") or s.get("ig_client_id") or s.get("data_feed_id")) else None
-                fund_contrib     = strat_fund_agg.get(s["id"])
-                darwinex_contrib = strat_darwinex_agg.get(s["id"])
-                if axia_contrib is not None:
-                    agg = {"invested": axia_contrib["invested"], "pnl": axia_contrib["pnl"]}
-                elif fund_contrib is not None:
-                    agg = {"invested": fund_contrib["invested"], "pnl": fund_contrib["pnl"]}
-                elif darwinex_contrib is not None:
-                    agg = {"invested": darwinex_contrib["invested"], "pnl": darwinex_contrib["pnl"]}
-                elif acct_id is not None and int(acct_id) in acct_agg:
-                    agg = acct_agg[int(acct_id)]
-                elif broker and broker_to_acct_s.get(broker) in acct_agg:
-                    agg = acct_agg[broker_to_acct_s[broker]]
-                else:
-                    agg = darwin_agg.get(code, {"invested": 0.0, "pnl": 0.0})
-
-                pid        = s.get("pod_id")
-                pod        = pods_idx.get(pid, {}) if pid else {}
-                pod_joined = s.get("pods") or {}
-                pod_color  = pod_joined.get("color") or pod.get("color") or "#6366f1"
-                pod_code_s = pod_joined.get("pod_code") or pod.get("pod_code") or ""
-
-                initial = _strategy_capital_invested(s, strat_net_deployed, strat_axia_agg, strat_ct_by_strategy, strat_darwinex_agg)
-
-                # Per-strategy period returns — AXIA equity series if AXIA-linked,
-                # else per-account equity series from user_accounts_equity
-                if axia_contrib is not None:
-                    acct_series = axia_contrib["series"]
-                else:
-                    resolved_aid = _strat_account_id(s)
-                    acct_series  = acct_eq_series.get(resolved_aid, []) if resolved_aid else []
-                s_pct_1d     = _account_period_return(acct_series, 1)  if acct_series else pct_1d
-                s_pct_7d     = _account_period_return(acct_series, 7)  if acct_series else pct_7d
-                s_pct_30d    = _account_period_return(acct_series, 30) if acct_series else pct_30d
-
-                # Max drawdown from per-account equity series
-                s_drawdown = 0.0
-                if acct_series:
-                    peak = -float("inf")
-                    for pt in acct_series:
-                        eq = pt["equity"]
-                        if eq > peak:
-                            peak = eq
-                        if peak > 0:
-                            dd = (eq - peak) / peak
-                            if dd < s_drawdown:
-                                s_drawdown = dd
-
-                rows.append({
-                    "entity_id":      f"strategy_{s['id']}",
-                    "name":           s.get("name", code),
-                    "entity_type":    "strategy",
-                    "allocation_pct": round(agg["invested"] / total_aum * 100, 2),
-                    "aum":            agg["invested"],
-                    "pnl":            agg["pnl"],
-                    "pct_1d":         s_pct_1d,
-                    "pct_7d":         s_pct_7d,
-                    "pct_30d":        s_pct_30d,
-                    "drawdown":       round(s_drawdown, 6),
-                    "win_rate":       0.0,
-                    "trading_style":  s.get("trading_style", None),
-                    "status":         s.get("status", "Active"),
-                    "pod_code":       pod_code_s,
-                    "strategy_code":  s.get("strategy_code", ""),
-                    "pod_color":      pod_color,
-                })
+    if entity_type in ("pod", "strategy"):
+        # Breakdown table rows = the SAME figures as the Pod / Strategy
+        # Overview cards (15-12-2026 reconciliation). Previously this branch
+        # rebuilt its own totals from the pfees snapshot: AXIA-TW / AXIA pod
+        # P&L missed £180,000.00 banked, and the stale 26-07 Darwinex upload
+        # appeared as a phantom "Unallocated" pod (£231,706.78 AUM).
+        from src.services import performance_service as perf
+        pmap     = _build_pod_pfees_map()
+        bh       = get_balance_history()
+        perf_eng = perf.engine(pmap)
+        if entity_type == "pod":
+            cards  = get_pods_with_kpis_fast(pmap, bh)
+            ents   = {f"pod_{pid}": e for pid, e in perf_eng["pods"].items()}
         else:
-            # No strategies — one row per Darwin code
-            for darwin, agg in darwin_agg.items():
-                rows.append({
-                    "entity_id":      f"darwin_{darwin.lower()}",
-                    "name":           darwin,
-                    "entity_type":    "strategy",
-                    "allocation_pct": round(agg["invested"] / total_aum * 100, 2),
-                    "aum":            agg["invested"],
-                    "pnl":            agg["pnl"],
-                    "pct_1d":         pct_1d,
-                    "pct_7d":         pct_7d,
-                    "pct_30d":        pct_30d,
-                    "drawdown":       0.0,
-                    "win_rate":       0.0,
-                    "trading_style":  None,
-                    "status":         "Active",
-                    "pod_code":       darwin[:3],
-                    "strategy_code":  darwin,
-                    "pod_color":      "#6366f1",
-                })
-
+            cards  = get_strategies_with_kpis_fast(pmap, bh)
+            ents   = {f"strategy_{sid}": e for sid, e in perf_eng["strategies"].items()}
+        strat_idx  = {s["id"]: s for s in pmap["strategies"]}
+        total_aum  = sum(c["kpis"]["current_equity"] for c in cards) or 1.0
+        rows = []
+        for c in cards:
+            k   = c["kpis"]
+            pm  = perf.metrics(ents.get(c["entity_id"]))
+            sid = int(c["entity_id"].split("_")[1]) if entity_type == "strategy" else None
+            rows.append({
+                "entity_id":      c["entity_id"],
+                "name":           c["name"],
+                "entity_type":    entity_type,
+                "allocation_pct": round(k["current_equity"] / total_aum * 100, 2),
+                "aum":            k["current_equity"],
+                "pnl":            k["total_pnl"],
+                "pct_1d":         pm["pct_1d"],
+                "pct_7d":         pm["pct_7d"],
+                "pct_30d":        pm["pct_30d"],
+                "drawdown":       pm["drawdown"],
+                "win_rate":       0.0,
+                "trading_style":  strat_idx.get(sid, {}).get("trading_style") if sid else None,
+                "status":         c.get("status") or "Active",
+                "pod_code":       c.get("pod_code", ""),
+                "strategy_code":  c.get("strategy_code") if sid else None,
+                "pod_color":      c.get("pod_color", "#6366f1"),
+            })
         rows.sort(key=lambda x: x["aum"], reverse=True)
         return rows
 
@@ -2192,135 +1808,39 @@ def _period_return_from_hist(history: list[dict], days: int) -> float:
 
 
 def compute_fund_metrics_fast(events: list[dict], history: list[dict]) -> dict:
-    """compute_fund_metrics() using pre-fetched events + history."""
-    current_aum = get_live_aum()   # single pfees query (cached)
-    total_pnl   = get_live_pnl()   # single pfees query (cached)
-
-    # Portfolio equity per date — prefer pfees historical Invested (same source as
-    # get_live_aum so end_aum always matches the AUM card).  Fall back chain:
-    # pfees → user_accounts_equity → summed balance_history.
-    equity_by_date: dict[str, float] = _pfees_equity_by_date()
-    if not equity_by_date:
-        equity_by_date = _portfolio_equity_by_date()
-    if not equity_by_date:
-        equity_by_date = _sum_equity_by_date(history)
-    sorted_hist_dates = sorted(equity_by_date.keys())
+    """
+    Fund Ledger summary (Summary strip + TWR modal), rebuilt 15-12-2026 on
+    the performance engine so it always agrees with the Capital Overview:
+      current_aum = portfolio Current Equity, total_pnl = portfolio Total P&L,
+      twr / periods = chain-linked sub-periods bounded by capital flows,
+      from every strategy's own recorded values.
+    bank_balance / total_deposited / total_withdrawn unchanged
+    (capital_events: Σ deposits − Σ withdrawals = net capital out of the bank).
+    """
+    from src.services import performance_service as perf
+    pmap   = _build_pod_pfees_map()
+    port   = get_portfolio_kpis_fast(pmap, get_balance_history(), events)
+    ent    = perf.engine(pmap)["portfolio"]
 
     external = [e for e in events if e["event_type"] in ("deposit", "withdrawal")]
-
-    total_deposited = round(sum(e["amount"]       for e in external if e["amount"] > 0), 2)
-    total_withdrawn = round(sum(abs(e["amount"])   for e in external if e["amount"] < 0), 2)
+    total_deposited = round(sum(e["amount"]     for e in external if e["amount"] > 0), 2)
+    total_withdrawn = round(sum(abs(e["amount"]) for e in external if e["amount"] < 0), 2)
     bank_balance    = round(total_deposited - total_withdrawn, 2)
 
-    # Use Darwinex internal_transfers net cash flows for accurate TWR periods
-    # (cached — no extra DB call)
-    darwinex_flows   = _get_darwinex_cashflows()
-    cashflow_by_date = {f["date"]: f["amount"] for f in darwinex_flows}
-
-    periods      = []
-    sorted_dates = [f["date"] for f in darwinex_flows]
-    if not sorted_dates:
-        sorted_dates = sorted(set(e["date"] for e in external))
-        cashflow_by_date = {d: round(sum(e["amount"] for e in external if e["date"] == d), 2)
-                            for d in sorted_dates}
-
-    last_eq  = sorted_hist_dates[-1] if sorted_hist_dates else None
-    first_eq = sorted_hist_dates[0]  if sorted_hist_dates else None
-
-    # ── Classify boundaries ─────────────────────────────────────────────────
-    pre_cash  = 0.0
-    pre_start = None
-    mid_dates: list[str] = []
-
-    for d in sorted_dates:
-        if last_eq and d > last_eq:
-            continue  # future — skip
-        cf       = cashflow_by_date.get(d, 0.0)
-        before_d = [x for x in sorted_hist_dates if x < d]
-        if before_d:
-            mid_dates.append(d)
-        else:
-            pre_cash += cf
-            if pre_start is None:
-                pre_start = d
-
-    # ── Build periods ────────────────────────────────────────────────────────
-    if pre_cash > 0 and last_eq:
-        if mid_dates:
-            avail_before = [d for d in sorted_hist_dates if d < mid_dates[0]]
-            p0_end       = max(avail_before) if avail_before else None
-        else:
-            p0_end = last_eq
-
-        if p0_end and p0_end in equity_by_date:
-            _s   = pre_start or (sorted_dates[0] if sorted_dates else str(date.today()))
-            _ea  = equity_by_date[p0_end]
-            if not mid_dates:
-                _implied = round(_ea - total_pnl, 2)
-                _start   = _implied if _implied > 0 else pre_cash
-            else:
-                _start = equity_by_date[sorted_hist_dates[0]] if sorted_hist_dates else pre_cash
-            _pnl = round(_ea - _start, 2)
-            _pr  = round(_pnl / _start, 6) if _start else 0.0
-            periods.append({
-                "period_num":         1,
-                "start_date":         _s,
-                "end_date":           p0_end,
-                "start_aum":          _start,
-                "cash_flow_at_start": pre_cash,
-                "end_aum":            _ea,
-                "pnl":                _pnl,
-                "period_return":      _pr,
-                "annualised_return":  _annualised(_pr, _s, p0_end),
-            })
-
-    for j, bd in enumerate(mid_dates):
-        if j + 1 < len(mid_dates):
-            avail_before = [d for d in sorted_hist_dates if d < mid_dates[j + 1]]
-            p_end        = max(avail_before) if avail_before else None
-        else:
-            p_end = last_eq
-
-        cf            = cashflow_by_date.get(bd, 0.0)
-        before_bd     = [d for d in sorted_hist_dates if d < bd]
-        equity_before = equity_by_date[max(before_bd)] if before_bd else 0.0
-        start_aum     = round(equity_before + cf, 2)
-        end_aum       = equity_by_date.get(p_end, start_aum) if p_end else start_aum
-        pnl           = round(end_aum - start_aum, 2)
-        pr            = round(pnl / start_aum, 6) if start_aum else 0.0
-        pnum          = len(periods) + 1
-        periods.append({
-            "period_num":         pnum,
-            "start_date":         bd,
-            "end_date":           p_end or bd,
-            "start_aum":          start_aum,
-            "cash_flow_at_start": cf,
-            "end_aum":            end_aum,
-            "pnl":                pnl,
-            "period_return":      pr,
-            "annualised_return":  _annualised(pr, bd, p_end or bd),
-        })
-
-    twr = round(
-        reduce(lambda acc, p: acc * (1.0 + p["period_return"]), periods, 1.0) - 1.0, 6
-    ) if periods else 0.0
-
-    initial_aum = periods[0]["start_aum"] if periods else 0.0
-    cap_dates      = sorted(set(e["date"] for e in external))
-    inception_date = cap_dates[0] if cap_dates else (sorted_dates[0] if sorted_dates else str(date.today()))
-
+    periods   = ent.periods() if ent.grid else []
+    cap_dates = sorted(set(e["date"] for e in external))
     return {
-        "twr":              twr,
-        "total_pnl":        total_pnl,
-        "initial_aum":      initial_aum,
-        "current_aum":      current_aum,
+        "twr":              ent.twr(),
+        "total_pnl":        port["total_pnl"],
+        "initial_aum":      periods[0]["start_aum"] if periods else 0.0,
+        "current_aum":      port["current_equity"],
         "bank_balance":     bank_balance,
         "total_deposited":  total_deposited,
         "total_withdrawn":  total_withdrawn,
         "periods":          periods,
         "events":           events,
         "num_periods":      len(periods),
-        "inception_date":   inception_date,
+        "inception_date":   cap_dates[0] if cap_dates else (ent.grid[0] if ent.grid else str(date.today())),
         "last_updated":     str(date.today()),
     }
 
@@ -2351,7 +1871,9 @@ def get_portfolio_kpis_fast(pod_pfees_map: dict, balance_hist: list[dict],
     # (uses gross `banked`, the internal formula input — identical
     # derivation to computeCapitalMetrics on the frontend, and to every
     # individual strategy card, so this always matches their sum exactly).
-    total_pnl = round(current_equity + banked - invested, 2)
+    # Total P&L = Σ strategy Total P&L (each = equity + withdrawn − invested,
+    # see get_strategies_with_kpis_fast) — identical to every pod/strategy card.
+    total_pnl = round(sum(r["kpis"]["total_pnl"] for r in strat_rows), 2)
     roi       = round(total_pnl / invested, 6) if invested else 0.0
 
     # active_capital_invested — DISPLAY-ONLY metric added 2026-09 (Nish
@@ -2372,13 +1894,13 @@ def get_portfolio_kpis_fast(pod_pfees_map: dict, balance_hist: list[dict],
         r["kpis"]["initial_investment"] for r in strat_rows if r.get("status") == "Active"
     ), 2)
 
-    pct_1d  = _period_return_from_hist(balance_hist, 1)
-    pct_7d  = _period_return_from_hist(balance_hist, 7)
-    pct_30d = _period_return_from_hist(balance_hist, 30)
-    try:
-        performance = compute_fund_metrics_fast(capital_evts, balance_hist)["twr"]
-    except Exception:
-        performance = 0.0
+    # Performance (TWR since inception) + 1D/7D/30D from the performance
+    # engine — every strategy's own recorded value series, flows neutralised
+    # (15-12-2026). Previously Darwinex-only balance_history, frozen 28-07.
+    from src.services import performance_service as perf
+    pm          = perf.metrics(perf.engine(pod_pfees_map)["portfolio"])
+    performance = pm["twr"]
+    pct_1d, pct_7d, pct_30d = pm["pct_1d"], pm["pct_7d"], pm["pct_30d"]
 
     return {
         "initial_investment":      invested,
@@ -2392,53 +1914,36 @@ def get_portfolio_kpis_fast(pod_pfees_map: dict, balance_hist: list[dict],
         "pct_1d":                  pct_1d,
         "pct_7d":                  pct_7d,
         "pct_30d":                 pct_30d,
+        "max_drawdown":            pm["drawdown"],
     }
 
 
 def get_pods_with_kpis_fast(pod_pfees_map: dict, balance_hist: list[dict]) -> list[dict]:
-    """get_pods_with_kpis() with pre-fetched data — 0 extra DB calls."""
-    pod_agg     = pod_pfees_map["pod_agg"]
+    """
+    Pod cards = strict SUM of their strategies' cards (15-12-2026
+    reconciliation). Every figure — invested, equity, banked, allocated,
+    Total P&L — is summed from get_strategies_with_kpis_fast, so a pod can
+    never disagree with its strategies (previously pod P&L came from the
+    raw pod_agg pfees path, which dropped AXIA-TW's banked £180,000.00).
+    1D/7D/30D come from the pod's own value series (performance engine).
+    """
     pods_list   = pod_pfees_map["pods_list"]
     strategies  = pod_pfees_map["strategies"]
-    UNALLOCATED = pod_pfees_map["UNALLOCATED"]
-
-    pct_1d  = _period_return_from_hist(balance_hist, 1)
-    pct_7d  = _period_return_from_hist(balance_hist, 7)
-    pct_30d = _period_return_from_hist(balance_hist, 30)
-
-    net_deployed   = _get_net_deployed_per_account()
-    axia_agg       = pod_pfees_map.get("_axia_agg") or {}
-    darwinex_agg   = pod_pfees_map.get("_darwinex_agg") or {}
-    ct_by_strategy = _capital_transfers_by_strategy()
-    banked_agg     = _banked_profit_by_strategy(strategies)
 
     result = []
 
     if pods_list:
+        from src.services import performance_service as perf
+        perf_eng   = perf.engine(pod_pfees_map)
+        strat_rows = get_strategies_with_kpis_fast(pod_pfees_map, balance_hist)
+        pod_of     = {s["id"]: s.get("pod_id") for s in strategies}
+        fields     = ("initial_investment", "current_equity", "banked_profit",
+                      "banked_profit_true", "capital_allocated", "total_pnl")
         for pod in pods_list:
-            pid       = pod["id"]
-            agg       = pod_agg.get(pid, {"invested": 0.0, "pnl": 0.0})
-            pod_strats = [s for s in strategies if s.get("pod_id") == pid]
-            initial   = sum(
-                _strategy_capital_invested(s, net_deployed, axia_agg, ct_by_strategy, darwinex_agg)
-                for s in pod_strats
-            )
-            per_strat = [
-                _banked_and_allocated(
-                    s["id"],
-                    _strategy_capital_invested(s, net_deployed, axia_agg, ct_by_strategy, darwinex_agg),
-                    banked_agg, darwinex_agg,
-                )
-                for s in pod_strats
-            ]
-            banked    = round(sum(b for b, _ in per_strat), 2)
-            allocated = round(sum(a for _, a in per_strat), 2)
-            # banked_profit_true: see get_portfolio_kpis_fast's identical note.
-            banked_true = round(sum(
-                darwinex_agg[s["id"]]["pnl"] if s["id"] in darwinex_agg
-                else banked_agg.get(s["id"], {}).get("banked_profit", 0.0)
-                for s in pod_strats
-            ), 2)
+            pid    = pod["id"]
+            rows   = [r for r in strat_rows if pod_of.get(int(r["entity_id"].split("_")[1])) == pid]
+            tot    = {f: round(sum(r["kpis"].get(f) or 0.0 for r in rows), 2) for f in fields}
+            pm     = perf.metrics(perf_eng["pods"].get(pid))
             result.append({
                 "entity_id": f"pod_{pid}",
                 "name":      pod.get("name", f"Pod {pid}"),
@@ -2446,20 +1951,23 @@ def get_pods_with_kpis_fast(pod_pfees_map: dict, balance_hist: list[dict]) -> li
                 "pod_color": pod.get("color", "#6366f1"),
                 "status":    pod.get("status") or "Active",
                 "kpis": {
-                    "initial_investment": round(initial, 2),
-                    "current_equity":     agg["invested"],
-                    "performance":        round(agg["pnl"] / initial, 6) if initial else 0.0,
-                    "total_pnl":          agg["pnl"],
-                    "banked_profit":      banked,
-                    "banked_profit_true": banked_true,
-                    "capital_allocated":  allocated,
-                    "pct_1d":             pct_1d,
-                    "pct_7d":             pct_7d,
-                    "pct_30d":            pct_30d,
+                    "initial_investment": tot["initial_investment"],
+                    "current_equity":     tot["current_equity"],
+                    "performance":        round(tot["total_pnl"] / tot["initial_investment"], 6)
+                                          if tot["initial_investment"] else 0.0,
+                    "total_pnl":          tot["total_pnl"],
+                    "banked_profit":      tot["banked_profit"],
+                    "banked_profit_true": tot["banked_profit_true"],
+                    "capital_allocated":  tot["capital_allocated"],
+                    "pct_1d":             pm["pct_1d"],
+                    "pct_7d":             pm["pct_7d"],
+                    "pct_30d":            pm["pct_30d"],
+                    "max_drawdown":       pm["drawdown"],
                 },
             })
     else:
         # Mode B: no pods — one card per Darwin (display prefix only)
+        pct_1d = pct_7d = pct_30d = 0.0
         darwin_agg: dict = {}
         for row in pod_pfees_map.get("_snapshot", get_pfees_latest_snapshot()):
             darwin   = _darwin_display(row.get("Darwin") or "")
@@ -2510,9 +2018,11 @@ def get_strategies_with_kpis_fast(pod_pfees_map: dict, balance_hist: list[dict])
     darwinex_agg = pod_pfees_map.get("_darwinex_agg") or {}
     snapshot     = pod_pfees_map.get("_snapshot", get_pfees_latest_snapshot())
 
-    pct_1d  = _period_return_from_hist(balance_hist, 1)
-    pct_7d  = _period_return_from_hist(balance_hist, 7)
-    pct_30d = _period_return_from_hist(balance_hist, 30)
+    # 1D/7D/30D per strategy from its OWN daily value series (performance
+    # engine, 15-12-2026 reconciliation) — previously one portfolio figure
+    # from the frozen Darwinex tables was stamped on every strategy.
+    from src.services import performance_service as perf
+    perf_eng = perf.engine(pod_pfees_map)
 
     net_deployed   = _get_net_deployed_per_account()
     ct_by_strategy = _capital_transfers_by_strategy()
@@ -2620,6 +2130,23 @@ def get_strategies_with_kpis_fast(pod_pfees_map: dict, balance_hist: list[dict])
         # unchanged.
         banked_true = agg["pnl"] if darwinex_contrib is not None else banked
 
+        # Total P&L — ONE formula at every level (15-12-2026 reconciliation):
+        #   Total P&L = Current Equity + Total Withdrawn − Total Capital Invested
+        # Total Withdrawn = every classified Strategy→Wallet leg (capital
+        # return + profit/loss). For closed Darwinex / closed manual
+        # strategies `banked` is already that gross cash figure (see
+        # _banked_and_allocated). Previously total_pnl was agg["pnl"]
+        # (equity − invested), which silently dropped profit already
+        # withdrawn — AXIA-TW showed −£193,656.96 instead of −£13,656.96 in
+        # the Breakdown table, P&L chart, performance %, CSV export and KPI
+        # snapshots (the cards recomputed it, so they looked right).
+        if darwinex_contrib is not None:
+            withdrawn = banked
+        else:
+            withdrawn = banked_agg.get(s["id"], {}).get("total_withdrawn", 0.0)
+        total_pnl = _round2(agg["invested"] + withdrawn - initial)
+        pm = perf.metrics(perf_eng["strategies"].get(s["id"]))
+
         pid        = s.get("pod_id")
         pod        = pods_idx.get(pid, {}) if pid else {}
         pod_joined = s.get("pods") or {}
@@ -2666,14 +2193,15 @@ def get_strategies_with_kpis_fast(pod_pfees_map: dict, balance_hist: list[dict])
                 "initial_investment": round(initial, 2),
                 "current_equity":     agg["invested"],
                 "current_equity_gross": round(gross_equity, 2),   # before watermark/profit-share (2026-09-24 CSV export)
-                "performance":        round(agg["pnl"] / initial, 6) if initial else 0.0,
-                "total_pnl":          agg["pnl"],
+                "performance":        round(total_pnl / initial, 6) if initial else 0.0,
+                "total_pnl":          total_pnl,
                 "banked_profit":      banked,
                 "banked_profit_true": round(banked_true, 2),
                 "capital_allocated":  allocated,
-                "pct_1d":             pct_1d,
-                "pct_7d":             pct_7d,
-                "pct_30d":            pct_30d,
+                "pct_1d":             pm["pct_1d"],
+                "pct_7d":             pm["pct_7d"],
+                "pct_30d":            pm["pct_30d"],
+                "max_drawdown":       pm["drawdown"],
                 "fund_usd_net_income": fund_usd_net_income,
                 "fund_usd_return_pct": fund_usd_return_pct,
                 "fund_statement_currency": fund_statement_currency,
@@ -2685,56 +2213,31 @@ def get_strategies_with_kpis_fast(pod_pfees_map: dict, balance_hist: list[dict])
 
 def get_equity_curve_data_fast(history: list[dict], days: Optional[int] = None) -> list[dict]:
     """
-    Equity curve — prefers user_accounts_equity (summed per date) as source of truth.
-    Falls back to pre-fetched balance_history rows if accounts table is empty.
+    Portfolio equity curve = Σ of every strategy's daily Chase value
+    (performance engine, 15-12-2026). `history` kept for signature
+    compatibility; the old Darwinex-only source stopped on 28-07-2026.
     """
-    # Prefer accounts equity (more reliable, deduplicated per-account)
-    eq_by_date = _portfolio_equity_by_date()
-    if eq_by_date:
-        sorted_dates = sorted(eq_by_date.keys())
-        if days is not None:
-            cutoff       = (datetime.today() - timedelta(days=days)).strftime("%Y-%m-%d")
-            sorted_dates = [d for d in sorted_dates if d >= cutoff]
-        return [{"timestamp": d, "equity": eq_by_date[d]} for d in sorted_dates]
-
-    # Fallback: balance_history rows
-    if not history:
-        return []
-    if days is not None:
-        cutoff  = (datetime.today() - timedelta(days=days)).strftime("%Y-%m-%d")
-        history = [r for r in history if r["date"] >= cutoff]
-    return [{"timestamp": r["date"], "equity": r["investor_equity"]} for r in history]
+    from src.services import performance_service as perf
+    return perf.engine(_build_pod_pfees_map())["portfolio"].curve(days)
 
 
 def get_allocation_data_fast(pod_pfees_map: dict) -> list[dict]:
-    """get_allocation_data() using pre-fetched pod_pfees_map."""
-    pod_agg     = pod_pfees_map["pod_agg"]
-    pods_list   = pod_pfees_map["pods_list"]
-    UNALLOCATED = pod_pfees_map["UNALLOCATED"]
-    pods_idx    = {p["id"]: p for p in pods_list}
-    total       = sum(v["invested"] for v in pod_agg.values())
+    """Donut slices = pod cards' Current Equity (sums to the portfolio card exactly)."""
+    pods  = get_pods_with_kpis_fast(pod_pfees_map, get_balance_history())
+    total = sum(p["kpis"]["current_equity"] for p in pods)
     if total == 0:
         return []
-    slices = []
-    for pid, agg in pod_agg.items():
-        if agg["invested"] == 0:
-            continue
-        name = "Unallocated" if pid == UNALLOCATED else (pods_idx.get(pid, {}).get("name") or f"Pod {pid}")
-        slices.append({"name": name, "aum": agg["invested"], "pct": round(agg["invested"] / total * 100, 2)})
+    slices = [{"name": p["name"], "aum": p["kpis"]["current_equity"],
+               "pct": round(p["kpis"]["current_equity"] / total * 100, 2)}
+              for p in pods if p["kpis"]["current_equity"]]
     slices.sort(key=lambda x: x["aum"], reverse=True)
     return slices
 
 
 def get_pnl_contribution_data_fast(pod_pfees_map: dict) -> list[dict]:
-    """get_pnl_contribution_data() using pre-fetched pod_pfees_map."""
-    pod_agg     = pod_pfees_map["pod_agg"]
-    pods_list   = pod_pfees_map["pods_list"]
-    UNALLOCATED = pod_pfees_map["UNALLOCATED"]
-    pods_idx    = {p["id"]: p for p in pods_list}
-    bars = []
-    for pid, agg in pod_agg.items():
-        name = "Unallocated" if pid == UNALLOCATED else (pods_idx.get(pid, {}).get("name") or f"Pod {pid}")
-        bars.append({"name": name, "pnl": agg["pnl"]})
+    """P&L bars = pod cards' Total P&L (sums to the portfolio Total P&L exactly)."""
+    pods = get_pods_with_kpis_fast(pod_pfees_map, get_balance_history())
+    bars = [{"name": p["name"], "pnl": p["kpis"]["total_pnl"]} for p in pods]
     bars.sort(key=lambda x: x["pnl"], reverse=True)
     return bars
 

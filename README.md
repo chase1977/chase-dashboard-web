@@ -26,6 +26,8 @@ React (Vite) frontend, FastAPI backend, Supabase (Postgres) database.
 16. [Temporarily Hidden / Paused Metrics — Review Before Re-Enabling](#16-temporarily-hidden--paused-metrics--review-before-re-enabling)
 17. [AXIA Trade Analysis Tool — GBP FX Bridge](#17-axia-trade-analysis-tool--gbp-fx-bridge)
     - [17.6 GlobalGTX — Statement Reconciliation](#176-globalgtx--statement-reconciliation-2026-09-29)
+    - [17.7 Portfolio KPI Snapshots](#177-portfolio-kpi-snapshots--values-as-of-a-data-date-2026-11-14)
+    - [17.8 P&L Reconciliation + Performance Engine](#178-pl-reconciliation--performance-engine-2026-12-15)
 18. [Roadmap — Outstanding](#18-roadmap--outstanding)
 19. [Known Limitations](#19-known-limitations)
 20. [Dev Workflow](#20-dev-workflow)
@@ -179,19 +181,23 @@ where applicable (see [§5](#5-watermark--profit-share-model)).
 ### Total P&L
 
 ```
-Total P&L = Current Equity + Banked Profit / Loss − Total Capital Invested
+Total P&L = Current Equity + Total Withdrawn − Total Capital Invested
+Total Withdrawn = Σ classified Strategy→Wallet legs (capital return + profit/loss)
+Pod / Portfolio Total P&L = Σ of their strategies' Total P&L
 ```
 
-> **Fixed bug (this project's Phase 4 audit):** frontend previously used
-> the backend's raw `kpis.total_pnl` field (a broker-snapshot PnL
-> disconnected from banked profit). Now always computed via the formula
-> above, at every level (strategy/pod/portfolio).
+> **15-12-2026 reconciliation (§17.8):** this is now computed ONCE, in the
+> backend (`get_strategies_with_kpis_fast`), and every surface — cards,
+> Breakdown table, P&L chart, drill-down, CSV export, KPI snapshots, Fund
+> Ledger — uses that one `kpis.total_pnl`. Previously the backend field was
+> equity − invested (dropped profit already withdrawn: AXIA-TW −£193,656.96
+> instead of −£13,656.96) while only the cards recomputed it.
 >
-> **Note:** the manager's spec claims `Total P&L = Current Equity −
-> Capital Allocated`. This only holds when there is **no capital-return
-> withdrawal component**. Once one exists (e.g. Darwinex return-of-capital),
-> the two forms diverge — the `Equity + Banked − Invested` form is the one
-> implemented, and is the mathematically correct one in general.
+> Using Total Withdrawn (not just the profit leg) keeps the formula correct
+> if an OPEN strategy ever returns capital; today every open strategy's
+> withdrawals are pure profit, so the figures are identical to the old
+> `Equity + Banked − Invested` cards. Equivalent to `Current Equity −
+> Capital Allocated` for open strategies (the manager's spec).
 
 ### Total ROI
 
@@ -2271,6 +2277,66 @@ current, not historical — a strategy closed after date D shows its current sta
 in a backfilled row. Nightly rows recorded from now on carry the status of that night.
 
 ---
+
+## 17.8 P&L Reconciliation + Performance Engine (2026-12-15)
+
+Audit (Chase-Audit, read-only snapshot of every table + every computed KPI)
+found the portfolio headline correct but the rest of the dashboard not adding
+up to it. All fixed in code; no recorded data touched by the code.
+
+| # | Problem | Fix |
+|---|---|---|
+| 1 | Strategy `total_pnl` = equity − invested (ignored withdrawn profit). AXIA-TW −£193,656.96 vs −£13,656.96; AXIA pod −£234,809.79 vs −£54,809.79; Σ strategies −£170,008.04 vs portfolio £9,991.96 (gap −£180,000.00 on all 75 saved snapshot dates) | One formula (§4). Pods = Σ strategies, Portfolio = Σ strategies |
+| 2 | Breakdown table / allocation donut / P&L chart rebuilt totals from the pfees snapshot → phantom "Unallocated" pod (stale 26-07 DARWIN-3X upload, £231,706.78 / −£4,784.26) | All built from the pod/strategy cards |
+| 3 | TWR "Performance", 1D/7D/30D (same value on every card), equity curve, Fund Ledger TWR / AUM / P&L from Darwinex-only tables frozen 28-07-2026 — and `user_pfees_estimation` read without paging (1,000-row cap) | Performance engine (below) |
+| 4 | Drill-down pages: hard-coded zero KPIs + portfolio's stale curve | Real card KPIs, own curve; pods show their strategies |
+
+### Performance engine — `backend/src/services/performance_service.py`
+Per strategy, one Chase value per day (after watermark / profit share) and the
+capital that moved that day, from the strategy's own recorded data:
+
+| Strategy type | Daily value | Capital flows |
+|---|---|---|
+| AXIA / IG / daily Data Feed | latest daily equity, watermark-adjusted | flagged Initial/Add-On rows → else manual ledger in → else first entry; classified Strategy→Wallet legs out |
+| Monthly statements (12-FLAGS, ASLAN LABS) | latest month-end GBP, watermark-adjusted (step) | ledger in → else manual initial at `date_created` |
+| Closed Darwinex | `user_accounts_equity` of the matched account until the main closing leg, then 0 | `internal_transfers` |
+| Closed manual (NEWS-01) | cost until closing leg, then 0 | ledger in; card banked out |
+| Active, no data | at par | ledger in / `date_created` |
+
+Daily return `r = (V − V_prev − F) / (V_prev + max(F,0))` (Modified Dietz,
+inflows start of day, outflows end), chained: TWR = Π(1+r) − 1. 1D / 7D / 30D
+= chain to the latest data date (or the as-of date for KPI snapshots). Pod /
+portfolio = Σ values and flows of their strategies. Guaranteed (checked):
+last value = card Current Equity; Σ daily P&L = card Total P&L.
+
+Card **Performance** (strategy/pod) stays Total P&L ÷ Capital Invested; the
+**portfolio** Performance and the Fund Ledger are the chain-linked TWR.
+Fund Ledger sub-periods are bounded by capital flows; periods < 30 days show
+no annualised figure. Darwinex tables (`balance_history`,
+`user_accounts_equity`, `user_pfees_estimation`) now feed only closed-Darwinex
+history and the Trader tab.
+
+### Checks — run before every push
+```powershell
+cd backend
+python tests\test_performance_engine.py     # offline maths
+python tests\reconcile_identities.py        # live, read-only: every identity to the penny (exit 1 on failure)
+```
+Full independent audit + Excel: `Chase-Audit` folder (`snapshot.py`, `audit.py`).
+
+### Data corrections made with this release (via SQL / UI, not code)
+- AXIA-TW (47511) daily equity set to AXIA Daily Detail statement values: removes
+  47513 dormant-account charges (May–Aug, 47513 excluded everywhere) and the
+  04-09-2026 double-count of AXIA-01's first-day P&L (+£1,466.20) — net −£1,040.40.
+- OPTIOS duplicate manual capital transfer (id 10) deleted — no figure changes
+  (equity-flag row is the source).
+- Initial-investment flags on AXIA-01 / AXIA-02 / IG-JUNIOR first rows and a
+  Wallet→12-FLAGS transfer, so every Active strategy's capital sits on the ledger
+  (figures unchanged).
+- KPI snapshot history re-run 01-09-2026 → today.
+
+Known limit (unchanged): watermark / profit share / status are current master
+data, applied to history.
 
 ## 18. Roadmap — Outstanding
 
