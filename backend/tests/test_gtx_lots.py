@@ -122,3 +122,28 @@ print(f"  26-11 GBP: fees {g26['fees']:.2f} gross {g26['gross_closed']:.2f} diff
 assert g25["ok"] and abs(g25["fees"] + 734.5) < 1e-9 and abs(g25["swaps"] + 69.2237) < 1e-3 and abs(g25["engine_open_pl"] - 9200.0) < 1e-6
 assert g26["ok"] and len(r["closed_positions"]) == 2 and not r["open_positions"]
 print("GBP GBX PRICE SCALE ✓")
+
+# Late-booked open + CHOICE HOTELS terms (real 17-12 -> 21-12-2026).
+# 18-12: ENERGY VAULT 37,900 @ 3.1012 "opened 17-12 18:33:00.000" appears with
+# NO Trades Report row on any day; balance −1,987.50 vs realised −92.49 (Fri ×3
+# swaps) -> fee 1,895.00 taken from the balance only. 21-12: CHOICE HOTELS 2,950
+# @ 114.94783, $0.10/unit, no swap -> realised −327.27.
+VX, EV, CH = "VERAXA BIOTECH AG (CFD)", "ENERGY VAULT HOLDINGS (CFD)", "CHOICE HOTELS INC (CFD)"
+r = replay([st("2026-12-17", 1422635.92, -4.85, 2511.17, 11053.80,
+               [opn(VX, 7703.0, 2.544, "2026-12-16T17:00:48.875", 2.87, 2511.17, 11053.80)]),
+            st("2026-12-18", 1420648.42, -92.49, 3371.60, 70251.76,
+               [opn(VX, 7703.0, 2.544, "2026-12-16T17:00:48.875", 2.84, 2280.08, 10938.26),
+                opn(EV, 37900.0, 3.1012, "2026-12-17T18:33:00.000", 3.13, 1091.52, 59313.50)]),
+            st("2026-12-21", 1420321.14, -327.27, 9729.99, 242979.00,
+               [opn(VX, 7703.0, 2.544, "2026-12-16T17:00:48.875", 2.17, -2880.92, 8357.75),
+                opn(EV, 37900.0, 3.1012, "2026-12-17T18:33:00.000", 3.44, 12840.52, 65188.00),
+                opn(CH, 2950.0, 114.94783, "2026-12-21T17:07:45.790", 114.87, -229.59, 169433.25)],
+               [tb(CH, 2950.0, 114.94783, "2026-12-21T17:07:45.790")])], S)
+d18, d21 = r["recon_log"][-2], r["recon_log"][-1]
+ev = next(p for p in r["open_positions"] if p["instrument"] == EV)
+print(f"  18-12 late-booked: diff {d18['balance_diff']:+.4f} swaps {d18['swaps']:.2f} correction {d18['correction']:+.2f} ok {d18['ok']}")
+print(f"  21-12 CHOICE: fees {d21['fees']:.2f} swaps {d21['swaps']:.4f} diff {d21['balance_diff']:+.4f} ok {d21['ok']}")
+assert d18["ok"] and abs(d18["correction"] + 1895.0) < 1e-9 and abs(ev["open_fee"] - 1895.0) < 1e-9
+assert any("Late-booked open" in n for n in d18["corrections"])
+assert d21["ok"] and abs(d21["fees"] + 295.0) < 1e-9 and abs(d21["swaps"] + 32.2784) < 1e-3
+print("LATE-BOOKED OPEN + CHOICE HOTELS ✓")

@@ -2065,6 +2065,17 @@ via backend/.env, read-only) — add unsaved days with
 Every book, every day must stay ✓. Local data lives in
 `backend/tests/fixtures/local/` (git-ignored).
 
+**Late-booked opens** (2026-12-22) — a lot that first appears in the Open
+Position Report after the previous statement with NO Trades Report row (ENERGY
+VAULT 37,900 @ 3.1012, "opened 17-12 18:33:00.000", first shown 18-12): the
+broker takes its opening fee from the balance that day, outside "Today's
+realized P/L" (18-12: balance −1,987.50, realised −92.49 = Friday ×3 swaps, fee
+$1,895.00 = 37,900 × $0.05). The engine books it balance-only (recon log
+"Late-booked open: …", shown as `corr`), and the lot keeps the fee for its
+booked net. **CHOICE HOTELS INC** (USD): $0.10/unit, no swap — inferred from
+21-12 (realised −327.27 = 295.00 + 32.28 swaps), confirm on the next
+statement / ops file.
+
 **Live wallet** (2026-11-30) — strip at the top of GlobalGTX: each book's
 **closed balance** (latest statement "Balance": realised cash, no open P/L) in
 its own currency and converted to GBP, plus **Combined equity · GBP**. FX = OANDA

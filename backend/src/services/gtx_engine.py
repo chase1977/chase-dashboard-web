@@ -17,6 +17,14 @@ Broker rules (verified 29-09-2026 against CSV + 7 statements, exact to 1e-8):
   price_scale (2026-11-27): instruments quoted in a sub-unit (UK equities in
           GBX pence, broker "Cross_price: 0.01") — every money amount from a
           price (gross, open P/L, % fee, swap) is × price_scale. GBP book 0.01.
+  late-booked opens (2026-12-22): a lot that first appears in the Open
+          Position Report after the previous statement, opened after it but
+          with NO Trades Report row (ENERGY VAULT 37,900 opened 17-12 18:33,
+          shown first on 18-12, in no Trades Report): the broker takes its
+          opening fee from the BALANCE on the day it first appears, not
+          through "Today's realized P/L" (18-12: balance −1,987.50, realised
+          −92.49, fee 1,895.00). Booked balance-only, noted in the recon log;
+          the lot keeps the fee for its booked net.
   min_fee_per_order (2026-11-27): broker "Fee: [Min Fee adj equity]" — an
           ORDER whose fees total less than the minimum is topped up to it
           (USD $50: AMBARELLA 500 buy 17-11 = 25 + 25 adj). An order = all
@@ -333,6 +341,7 @@ def replay(statements: list[dict], settings: dict | None = None) -> dict:
         acct = st["account"]
         warnings: list[str] = []
         fee_notes: list[str] = []
+        late_fees = 0.0                       # late-booked opens: balance only (see docstring)
         fees_today = swaps_today = gross_today = 0.0
         swap_base = 0.0                       # Σ qty*price*mult for implied rate
 
@@ -359,8 +368,15 @@ def replay(statements: list[dict], settings: dict | None = None) -> dict:
                                 p["open_px"], p["open_dt"], open_fee=fee,
                                 scale=price_scale(s, p["instrument"]))
                 _mark_fee(lots[lid], fo, fee_notes)
-                if _d(p["open_dt"]).date() == d:
+                od = _d(p["open_dt"]).date()
+                has_row = any(_lot_id(t["instrument"], t["dt"], t["price"]) == lid for t in st["trades"])
+                if od == d:
                     fees_today -= fee
+                elif prev_date is not None and od >= prev_date and not has_row:
+                    late_fees += fee
+                    fee_notes.append(f"Late-booked open: {p['instrument']} {qty0:,.0f} @ {p['open_px']:g} opened "
+                                     f"{p['open_dt'][:16].replace('T', ' ')}, in no Trades Report — opening fee "
+                                     f"{fee:,.2f} taken from the balance, not realised")
                 else:
                     warnings.append(f"Lot {p['instrument']} opened {p['open_dt'][:10]} first seen today")
             lots[lid].current_px = p["current_px"]
@@ -485,7 +501,7 @@ def replay(statements: list[dict], settings: dict | None = None) -> dict:
                 warnings.append(f"Lot {lots[lid].instrument} {nq:,.0f} closed but no matching close in Trades Report")
 
         # 3. broker trade corrections booked today (balance only, not realised)
-        corr_today = 0.0
+        corr_today = -late_fees               # late-booked opening fees: balance only
         corr_notes: list[str] = list(missing_notes) + fee_notes
         for p in [p for p in pending if (p["booked"] == d.isoformat()) or (not p["booked"] and p["after"] < d.isoformat())]:
             corr_today += p["delta"]

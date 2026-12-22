@@ -105,7 +105,12 @@ BOOK_INSTRUMENT_TERMS = {
     "USD": {"ABIVAX (CFD)": {"fee_per_unit": 0.06, "swap_long_pct": 0.0,
                              "note": "Confirmed by operations CSV 21-10-2026: Fee per unit=0.06, no swap rows"},
             "NVIDIA CORP (CFD)": {"fee_per_unit": 0.10,
-                                  "note": "Confirmed by operations file 17-11-2026: Fee per unit=0.1, normal swap"}},
+                                  "note": "Confirmed by operations file 17-11-2026: Fee per unit=0.1, normal swap"},
+            # CHOICE HOTELS (21-12-2026): realised −327.27 = 295.00 fee (2,950 × $0.10)
+            # + Veraxa 3.67 + Energy Vault 28.61 swaps, no Choice swap on its first
+            # night. Inferred to the cent; confirm on the next statement / ops file.
+            "CHOICE HOTELS INC (CFD)": {"fee_per_unit": 0.10, "swap_long_pct": 0.0,
+                                        "note": "Inferred 21-12-2026: $0.10/unit, no swap — confirm on next ops file"}},
 }
 
 
