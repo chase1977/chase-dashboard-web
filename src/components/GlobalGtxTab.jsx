@@ -56,6 +56,8 @@ const tone = x => (x > 0 ? C.pos : x < 0 ? C.neg : C.text)
 const shortInst = s => (s || '').replace(/\s*\(CFD\)\s*$/i, '')
 // Instrument column cap (Open / Closed tables): long names end in … with the full name on hover.
 const INST_W = 230
+// Page content width — every card, wallet tile and table lines up to this (2026-12-22).
+const PAGE_MAX_W = 1840
 
 // Ring badge (Closed Positions): P = partial piece of a lot, C = broker correction. Legend under the table.
 const BADGE = { P: { label: 'Partial', color: C.warn }, C: { label: 'Correction', color: C.accent } }
@@ -1090,7 +1092,9 @@ export default function GlobalGtxTab() {
 
   return (
     <div style={{ background: C.bg, minHeight: 'calc(100vh - 110px)', padding: isMobile ? '14px 12px 40px' : '24px 32px 48px' }}>
-      <div style={{ maxWidth: 1400, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* One width for every card / table on the page (2026-12-22: 1400 -> 1840 so the
+          13-column Closed table incl. Nights fits; all sections share this container). */}
+      <div style={{ maxWidth: PAGE_MAX_W, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 16 }}>
 
         {/* Header */}
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
