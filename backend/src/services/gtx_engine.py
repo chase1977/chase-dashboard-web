@@ -318,6 +318,10 @@ def replay(statements: list[dict], settings: dict | None = None) -> dict:
     # (17-11) at $0.10 while every other AMBARELLA fill is $0.05.
     # {kind, instrument, open_dt, open_px, fee_per_unit, stmt_date, note}
     fee_ovr = [c for c in corrections if c.get("kind") == "fee_override"]
+    # skip_swap (2026-12-23): broker charged NO swap on one lot for one night
+    # (CHOICE HOTELS 2,950 @ 114.94783, opened 21-12 17:07 — no swap that night,
+    # swap charged normally from 22-12). {kind, instrument, open_dt, open_px, date, note}
+    skip_sw = [c for c in corrections if c.get("kind") == "skip_swap"]
 
     def _open_fee(qty: float, px: float, inst: str, odt: str) -> tuple[float, dict | None]:
         c = next((c for c in fee_ovr if c.get("instrument") == inst and _same_open(c.get("open_dt"), odt)
@@ -538,6 +542,12 @@ def replay(statements: list[dict], settings: dict | None = None) -> dict:
         mult = s["friday_multiplier"] if d.weekday() == 4 else 1
         charged = []                                   # (lot, price, estimated)
         for lot in lots.values():
+            if any(c.get("date") == d.isoformat() and c.get("instrument") == lot.instrument
+                   and _same_open(c.get("open_dt"), lot.open_dt)
+                   and abs(float(c.get("open_px") or 0) - lot.open_px) < 1e-9 for c in skip_sw):
+                corr_notes.append(f"No swap: {lot.instrument} {lot.qty:,.0f} @ {lot.open_px:g} "
+                                  f"not charged by the broker on {d.isoformat()}")
+                continue
             if _d(lot.open_dt) > cut:
                 continue
             if lot.close_dt and _d(lot.close_dt) <= cut:

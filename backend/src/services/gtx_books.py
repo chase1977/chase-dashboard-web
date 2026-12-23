@@ -79,6 +79,12 @@ BOOK_CORRECTIONS = {
         {"kind": "missing_close", "instrument": "ABIVAX (CFD)", "open_dt": "2026-11-06T17:02", "open_px": 86.5,
          "close_px": 87.38138, "close_dt": "2026-11-09T15:32:45.000", "stmt_date": "2026-11-09",
          "note": "Broker booked this close late (ops CSV 10-11, order 35444: +881.38, fee 60)"},
+        # CHOICE HOTELS 2,950 @ 114.94783 (opened 21-12 17:07): no swap charged that
+        # night (21-12 realised −327.27 = 295.00 fee + 32.28 other swaps), charged
+        # normally from 22-12. Reason unknown — confirm on the next ops file.
+        {"kind": "skip_swap", "instrument": "CHOICE HOTELS INC (CFD)", "open_dt": "2026-12-21T17:07",
+         "open_px": 114.94783, "date": "2026-12-21",
+         "note": "No first-night swap 21-12 (statements 21-12/22-12 to the cent)"},
         # AMBARELLA 500 @ 52.696 (17-11): the extra $25 was the broker minimum
         # fee per order ("Min Fee adj equity" 25.00, ops file 25-11) — now the
         # engine's min_fee_per_order rule; the earlier fee_override is retired.
@@ -106,11 +112,11 @@ BOOK_INSTRUMENT_TERMS = {
                              "note": "Confirmed by operations CSV 21-10-2026: Fee per unit=0.06, no swap rows"},
             "NVIDIA CORP (CFD)": {"fee_per_unit": 0.10,
                                   "note": "Confirmed by operations file 17-11-2026: Fee per unit=0.1, normal swap"},
-            # CHOICE HOTELS (21-12-2026): realised −327.27 = 295.00 fee (2,950 × $0.10)
-            # + Veraxa 3.67 + Energy Vault 28.61 swaps, no Choice swap on its first
-            # night. Inferred to the cent; confirm on the next statement / ops file.
-            "CHOICE HOTELS INC (CFD)": {"fee_per_unit": 0.10, "swap_long_pct": 0.0,
-                                        "note": "Inferred 21-12-2026: $0.10/unit, no swap — confirm on next ops file"}},
+            # CHOICE HOTELS: $0.10/unit (21-12: 2,950 → 295.00; 22-12: 2,050 → 205.00),
+            # NORMAL swap — 22-12 charged 126.51 on both lots (5,000 × 115.30 × 7.9%/360).
+            # Its first night (21-12) was not charged: skip_swap correction below.
+            "CHOICE HOTELS INC (CFD)": {"fee_per_unit": 0.10,
+                                        "note": "21-12 + 22-12 statements to the cent: $0.10/unit, normal swap"}},
 }
 
 
@@ -165,4 +171,54 @@ def replay_books(statements: list[dict], settings: dict) -> dict:
             "verified": True if ccy == "USD" else bool(s.get("verified")),
             **out,
         })
-    return {"books": books, "recon_ok": all(b["summary"]["recon_ok"] is not False for b in books)}
+    transfers = pair_transfers(books)
+    return {"books": books, "transfers": transfers,
+            "recon_ok": all(b["summary"]["recon_ok"] is not False for b in books)}
+
+
+# FX pair per currency couple (OANDA instrument, base, quote): rate = quote per 1 base.
+TRANSFER_PAIRS = {frozenset(("EUR", "USD")): ("EUR_USD", "EUR", "USD"),
+                  frozenset(("GBP", "USD")): ("GBP_USD", "GBP", "USD"),
+                  frozenset(("EUR", "GBP")): ("EUR_GBP", "EUR", "GBP")}
+
+
+def pair_transfers(books: list[dict]) -> list[dict]:
+    """
+    Inter-book transfers (2026-12-23). The engine records any balance move
+    that is not trading as a cash event in its own book. On the same date, an
+    OUTflow in one book and an INflow in another are one transfer between
+    books (13-10: −$25,000 → +€22,347.37; 22-12: −€95,268.78 → +$101,891.82).
+    Pairs largest amounts first. Each paired cash event and that day's recon
+    row get a "transfer" dict; unpaired moves stay deposits / withdrawals.
+    Returns [{date, from_ccy, to_ccy, out_amount, in_amount, pair, rate}],
+    rate = quote per 1 base of the OANDA pair (EUR_USD, GBP_USD, EUR_GBP).
+    """
+    by_date: dict[str, list] = {}
+    for b in books:
+        for ev in b.get("cash_events") or []:
+            if ev.get("opening") and abs(ev["amount"]) < 1e-9:
+                continue
+            by_date.setdefault(ev["date"], []).append((b, ev))
+    out = []
+    for d in sorted(by_date):
+        outs = sorted([x for x in by_date[d] if x[1]["amount"] < 0], key=lambda x: x[1]["amount"])
+        ins = sorted([x for x in by_date[d] if x[1]["amount"] > 0], key=lambda x: -x[1]["amount"])
+        for bo, eo in outs:
+            mate = next(((bi, ei) for bi, ei in ins if bi["ccy"] != bo["ccy"] and "transfer" not in ei), None)
+            if mate is None:
+                continue
+            bi, ei = mate
+            key = frozenset((bo["ccy"], bi["ccy"]))
+            inst, base, quote = TRANSFER_PAIRS.get(key, (None, bo["ccy"], bi["ccy"]))
+            amt = {bo["ccy"]: -eo["amount"], bi["ccy"]: ei["amount"]}
+            rate = amt[quote] / amt[base] if amt.get(base) else None
+            t = {"date": d, "from_ccy": bo["ccy"], "to_ccy": bi["ccy"],
+                 "out_amount": eo["amount"], "in_amount": ei["amount"],
+                 "pair": inst.replace("_", "/") if inst else None, "instrument": inst, "rate": rate}
+            out.append(t)
+            for bk, ev in ((bo, eo), (bi, ei)):
+                ev["transfer"] = t
+                row = next((r for r in bk.get("recon_log") or [] if r["date"] == d), None)
+                if row is not None:
+                    row["transfer"] = t
+    return out

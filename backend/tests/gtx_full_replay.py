@@ -74,6 +74,18 @@ def main() -> int:
             print("  failures outside the window: " + ", ".join(x["date"] for x in fails if x not in show))
         booked = [(d["date"], d["net_display"]) for d in b.get("booked") or []][-6:]
         print(f"  booked (latest): {booked}")
+    xs = res.get("transfers") or []
+    if xs:
+        try:
+            from src.services.gtx_service import check_transfer_rates
+            xs = check_transfer_rates(xs)
+        except Exception as e:                      # offline: rate check skipped
+            print(f"  (rate check skipped: {e})")
+        print("\n== Inter-book transfers ==")
+        for t in xs:
+            mk = t.get("market_rate")
+            print(f"  {t['date']}  {t['from_ccy']} {t['out_amount']:,.2f} -> {t['to_ccy']} {t['in_amount']:+,.2f}  "
+                  f"{t['pair']} {t['rate']:.5f}" + (f"  vs OANDA close {mk:.5f} ({t['diff_pct']:+.2f}%, {t['rate_status']})" if mk else "  (no market rate)"))
     print("\nALL DAYS RECONCILE ✓" if not bad else f"\n{bad} DAY(S) MISMATCH ✗")
     return 1 if bad else 0
 

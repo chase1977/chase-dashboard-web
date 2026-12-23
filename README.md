@@ -2065,6 +2065,20 @@ via backend/.env, read-only) — add unsaved days with
 Every book, every day must stay ✓. Local data lives in
 `backend/tests/fixtures/local/` (git-ignored).
 
+**Transfers between books** (2026-12-23) — each book's engine already records a
+balance move that is not trading as a cash event. `gtx_books.pair_transfers`
+pairs an OUTflow in one book with an INflow in another on the same statement
+date into one transfer (13-10: −$25,000 → +€22,347.37; 22-12: −€95,268.78 →
++$101,891.83). Both recon rows show "⇄ EUR→USD"; a **Transfers between books**
+card lists date, amounts, broker rate and OANDA's daily close for that date
+(`gtx_service.check_transfer_rates`, ±1% = ok, else "check"). Never P/L: nothing
+goes to Booked P/L / INVESTGTX; the wallet total moves only by the conversion.
+Lone moves stay deposits / withdrawals. `gtx_full_replay.py` prints every
+transfer with its rate check. Test: `tests/test_gtx_transfers.py`.
+**CHOICE HOTELS** (corrected 23-12): $0.10/unit, **normal swap** (22-12: 126.51 on
+5,000); its first night 21-12 was not charged → `skip_swap` correction
+{instrument, open_dt, open_px, date} in `BOOK_CORRECTIONS`.
+
 **Late-booked opens** (2026-12-22) — a lot that first appears in the Open
 Position Report after the previous statement with NO Trades Report row (ENERGY
 VAULT 37,900 @ 3.1012, "opened 17-12 18:33:00.000", first shown 18-12): the

@@ -206,6 +206,7 @@ def get_state(account: str = DEFAULT_ACCOUNT) -> dict:
     _attach_feed(res["books"])
     out["books"] = res["books"]
     out["recon_ok"] = res["recon_ok"]
+    out["transfers"] = check_transfer_rates(res.get("transfers") or [])
     # Effective settings for every book (incl. hidden GBP) — Settings modal form values.
     out["book_settings"] = {c: book_settings(settings, c) for c in ("USD", "EUR", "GBP")}
     out["account"] = account
@@ -279,3 +280,32 @@ def get_wallet(account: str = DEFAULT_ACCOUNT) -> dict:
         "fx_at": max(rate_times) if rate_times else None,
         "source": "OANDA mid, last complete 5-minute candle",
     }
+
+
+# ---------------------------------------------------------------------------
+# Inter-book transfer rate check (2026-12-23): the broker's implied conversion
+# rate vs OANDA's daily close for that date. |diff| <= 1% -> "ok", else "check".
+# ---------------------------------------------------------------------------
+
+TRANSFER_RATE_TOLERANCE_PCT = 1.0
+_xfer_fx_cache: dict = {}
+
+
+def check_transfer_rates(transfers: list[dict]) -> list[dict]:
+    from datetime import date as _date
+    from src.services.oanda_service import get_daily_close
+    for t in transfers:
+        t.update(market_rate=None, diff_pct=None, rate_status="unknown")
+        if not t.get("instrument") or not t.get("rate"):
+            continue
+        key = (t["instrument"], t["date"])
+        if key not in _xfer_fx_cache:
+            _xfer_fx_cache[key] = get_daily_close(_date.fromisoformat(t["date"]), t["instrument"])
+        m = _xfer_fx_cache[key]
+        if not m:
+            _xfer_fx_cache.pop(key, None)        # retry next time
+            continue
+        diff = (t["rate"] / m["rate"] - 1) * 100
+        t.update(market_rate=m["rate"], diff_pct=diff,
+                 rate_status="ok" if abs(diff) <= TRANSFER_RATE_TOLERANCE_PCT else "check")
+    return transfers

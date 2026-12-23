@@ -466,6 +466,7 @@ function ReconLog({ log, statements, onDelete, onViewRaw }) {
               </td>
               <td style={{ ...td, color: r.cash_flow ? C.accent : C.dim }}>
                 {r.cash_flow ? fmtUsd(r.cash_flow, { sign: true }) : (r.correction ? '' : '—')}
+                {!!r.transfer && <span title={`Transfer between books: ${r.transfer.from_ccy} → ${r.transfer.to_ccy} at ${fmtNum(r.transfer.rate, 5)} ${r.transfer.pair || ''}`} style={{ marginLeft: 6, fontSize: 10, color: C.accent, fontWeight: 700 }}>⇄ {r.transfer.from_ccy}→{r.transfer.to_ccy}</span>}
                 {!!r.correction && <span title="Broker re-booked a closed trade — balance only, not today's realised" style={{ marginLeft: r.cash_flow ? 6 : 0, fontSize: 10, color: C.warn, fontWeight: 700 }}>corr {fmtUsd(r.correction, { sign: true })}</span>}
               </td>
               <td style={td}>
@@ -1056,6 +1057,43 @@ function LiveWallet({ refreshKey }) {
   )
 }
 
+// ── Transfers between books (2026-12-23) ─────────────────────────────
+// Auto-paired by the backend (gtx_books.pair_transfers): an outflow in one book
+// and an inflow in another on the same statement date. Implied rate vs OANDA's
+// daily close for that date (gtx_service.check_transfer_rates, ±1% = ok).
+function TransfersCard({ transfers }) {
+  if (!transfers?.length) return null
+  const sym = c => BOOK_META[c]?.sym || ''
+  const rows = [...transfers].reverse()
+  return (
+    <Card title={`Transfers between books (${transfers.length})`}
+      right={<span style={{ fontSize: 10, color: C.muted }}>detected automatically · not P/L</span>}>
+      <TableWrap minWidth={880}>
+        <thead><tr>
+          <th style={thL}>Date</th><th style={thL}>From → To</th><th style={th}>Out</th><th style={th}>In</th>
+          <th style={th}>Broker rate</th><th style={th}>OANDA close</th><th style={{ ...th, paddingRight: 14 }}>Difference</th>
+        </tr></thead>
+        <tbody>
+          {rows.map(t => (
+            <tr key={t.date + t.from_ccy + t.to_ccy}>
+              <td style={{ ...tdL, fontWeight: 600 }}>{fmtDate(t.date)}</td>
+              <td style={tdL}>{t.from_ccy} → {t.to_ccy}</td>
+              <td style={{ ...td, color: C.neg }}>{fmtMoney(t.out_amount, { sym: sym(t.from_ccy) })}</td>
+              <td style={{ ...td, color: C.pos }}>{fmtMoney(t.in_amount, { sym: sym(t.to_ccy), sign: true })}</td>
+              <td style={td}>{t.rate ? `${fmtNum(t.rate, 5)} ${t.pair || ''}` : '—'}</td>
+              <td style={td}>{t.market_rate ? fmtNum(t.market_rate, 5) : '—'}</td>
+              <td style={{ ...td, paddingRight: 14 }}>
+                {t.diff_pct === null || t.diff_pct === undefined ? <span style={{ color: C.dim }}>no rate</span>
+                  : <Chip ok={t.rate_status === 'ok'}>{`${t.diff_pct >= 0 ? '+' : ''}${fmtNum(t.diff_pct, 2)}%`}</Chip>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </TableWrap>
+    </Card>
+  )
+}
+
 export default function GlobalGtxTab() {
   const isMobile = useIsMobile()
   const [data, setData] = useState(null)
@@ -1111,6 +1149,7 @@ export default function GlobalGtxTab() {
         </div>
 
         <LiveWallet refreshKey={(data?.statements || []).length} />
+        {data && <TransfersCard transfers={data.transfers} />}
 
         {error && <div style={{ padding: '12px 14px', borderRadius: 10, background: `${C.neg}14`, border: `1px solid ${C.neg}40`, color: C.neg, fontSize: 13 }}>{error}</div>}
         {loading && !data && <div style={{ color: C.muted, fontSize: 13, textAlign: 'center', padding: 40 }}>Loading…</div>}
